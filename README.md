@@ -8,7 +8,7 @@ Dokumentationsstand: 07.12.2026.
 ## Voraussetzungen
 
 - Python 3.12 und Git
-- Zugriff auf dieses Repository und auf das NoSpamProxy-Webportal per HTTPS
+- Zugriff auf dieses Repository und auf das NoSpamProxy-WebApp per HTTPS
 - Ein NoSpamProxy-API-Key mit den benötigten Leserechten; alternativ ein
   Bearer-Token
 
