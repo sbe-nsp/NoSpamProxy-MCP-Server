@@ -74,6 +74,29 @@ beschränken und authentifiziertes TLS vorschalten. Schreibaktionen bleiben
 bei leerer `NSP_ACTION_ALLOWLIST` gesperrt. Diagnose- und Konsolenlogs können
 Betriebsdaten enthalten und müssen vor einer Weitergabe geprüft werden.
 
+## OpenWebUI-Werkzeug für Sandbox-Wartezeiten
+
+Das [Sandbox-Werkzeug](openwebui-werkzeuge/sandbox_wait_time.py) berechnet
+Kandidaten für die Zeit zwischen einer sandboxbedingten temporären
+Abweisung und einer späteren erfolgreichen Verarbeitung.
+
+1. In OpenWebUI unter **Workspace → Tools → + → Import JSON** die Datei
+   [sandbox_wait_time.json](openwebui-werkzeuge/sandbox_wait_time.json) importieren.
+2. In den Werkzeug-**Valves** `MCP_URL` auf den HTTP-MCP-Endpunkt setzen.
+   Standard ist `http://127.0.0.1:8000/`. Läuft der Server nicht in
+   derselben Umgebung wie OpenWebUI, die dort erreichbare Adresse eintragen:
+   In Docker bezeichnet `127.0.0.1` den Container selbst.
+3. Das Werkzeug im Chat aktivieren und nach der Sandbox-Wartezeit fragen.
+
+Der MCP-Server muss laufen; API-Key und Portal-URL bleiben in dessen `.env`.
+Das Werkzeug benötigt FastMCP 4.x in der OpenWebUI-Python-Umgebung und ist
+nicht mit der optionalen OpenWebUI-Tool-Sandbox kompatibel.
+
+Die Auswertung kann mehrere Minuten dauern und liefert nur einen
+Kandidatenmittelwert: Die Tracking-Zeitpunkte und Zuordnungen belegen keine
+exakten SMTP-Annahmezeiten. Fehlende oder mehrdeutige Fälle werden gezählt;
+`status: incomplete` kennzeichnet unvollständige Ergebnisse.
+
 ## Tests und weitere Dokumentation
 
 ```powershell

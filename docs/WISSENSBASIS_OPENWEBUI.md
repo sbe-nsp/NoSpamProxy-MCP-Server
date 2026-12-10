@@ -80,6 +80,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 | Nachrichten suchen oder zählen | `search_messages`, `count_messages` |
 | Eine bekannte Nachricht untersuchen | `get_message_details`, `get_message_attachments`, `get_latest_delivery_attempts`, `get_related_messages`, `get_message_operations`, `diagnose_message` |
 | Sandbox-Ergebnisse in einem Zeitraum | `get_sandbox_analyses`; für Fundkandidaten `only_detections=true`, danach die Einzelergebnisse prüfen |
+| Wartezeit nach Sandbox-Abweisung | Optionales OpenWebUI-Werkzeug `sandbox_wartezeit` aus `openwebui-werkzeuge/sandbox_wait_time.py`; kein eingebautes MCP-Tool |
 | Schema oder EntitySets prüfen | `get_message_tracking_metadata`, `get_configuration_metadata` |
 | Gezielte Tracking-Abfrage | `query_message_tracking`; Filter, `$select`, Paging und bei Bedarf `$apply` |
 | Mailverkehr oder Blockierungen zusammenfassen | `get_message_statistics`, `get_blocking_reasons`, `get_traffic_statistics`, `get_mime_type_statistics` |
@@ -92,6 +93,11 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 `server_capabilities` beschreibt aktive Grenzen, Einstellungen und
 Routing-Hinweise. Der vollständige Tool-Katalog und die Parameterschemata
 stehen in den MCP-Toolbeschreibungen; diese Wissensbasis ersetzt sie nicht.
+Das optionale OpenWebUI-Werkzeug muss separat installiert und aktiviert
+werden; Einrichtung und Aussagegrenzen stehen in der README. Sein
+Kandidatenmittelwert belegt keine exakten SMTP-Annahmezeiten. Unvollständige
+Abfragen, Ausschlüsse und die zeitlichen Grenzen in der Werkzeugantwort
+bei der Darstellung immer nennen.
 
 Nachrichtenrichtung: `WasReceivedFromRelayServer eq false` bedeutet eingehend,
 `WasReceivedFromRelayServer eq true` ausgehend. Für `search_messages` und
