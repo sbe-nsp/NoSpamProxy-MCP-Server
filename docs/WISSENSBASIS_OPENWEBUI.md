@@ -1,6 +1,6 @@
 # NoSpamProxy MCP – Wissensbasis für OpenWebUI
 
-**Dokumentversion:** 5 · **Stand:** 2026-12-06 21:33 UTC · **Servercode:** v0.1.5
+**Dokumentversion:** 6 · **Stand:** 2026-12-10 09:49 UTC · **Servercode:** v0.1.7
 
 **Quelle:** Repository-Code und Projektdokumentation. Für dieses Dokument
 wurden keine Live-Metadaten oder Produktionsdatensätze abgerufen.
@@ -60,7 +60,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 - Die API-Pfade im Servercode sind `/api/message-tracking` und `/odata/v4`.
   Die tatsächliche Basis-URL kommt aus `NSP_BASE_URL`; sie ist nicht in
   dieser Wissensbasis festgelegt.
-- Die Versionskennung `v0.1.5` bezeichnet den MCP-Server. Eine vom
+- Die Versionskennung `v0.1.7` bezeichnet den MCP-Server. Eine vom
   `ApiVersion`-Singleton gelieferte NoSpamProxy-Version wurde hier nicht
   ermittelt.
 - Bereits aus aktuellen Toolbeschreibungen oder erfolgreichen Antworten
@@ -162,10 +162,17 @@ Portal verfügbar ist, muss über Metadaten und Berechtigungen geprüft werden.
   niedrigere Obergrenzen. Paging immer anhand der Tool-Antwort
   fortsetzen; bei `next_skip` genau diesen Wert verwenden.
 - `$apply` gruppiert serverseitig. `query_message_tracking` übernimmt
-  `filter_expression` als `filter(...)` in `$apply`; `select`,
-  `order_by` und `expand` gelten dabei nicht und werden ggf. als
-  ignorierte Optionen gemeldet. Die Antwort kann auf 32.000 JSON-Zeichen
-  gekürzt sein; `row_count` und `returned_rows` unterscheiden.
+  `filter_expression` als `filter(...)` in `$apply`. Standardmäßig sind
+  `select`, `order_by`, `expand` und `skip` dabei nicht wirksam.
+  Für große Gruppierungen `apply_page=true` und `order_by` mit allen
+  Gruppierungsschlüsseln setzen. `next_skip` bis `has_more=false` folgen;
+  `total_rows` ist unbekannt und die 32.000-Zeichen-Grenze kann Seiten
+  verkürzen. Sich ändernde Daten können Offset-Seiten verschieben.
+- Für die Dauer von temporärer Sandbox-Ablehnung bis Annahme echte
+  `SandboxAnalysis`-Belege verwenden. Eine gleiche `MessageId` allein
+  garantiert keine eindeutige Verknüpfung oder vollständige Wiederholungsfolge.
+  Offene, fehlende und mehrdeutige Fälle sowie Stichproben ausdrücklich
+  kennzeichnen; keinen Gesamtdurchschnitt aus unvollständigen Daten behaupten.
 - `contains()` auf Adressfeldern benötigt mindestens drei Zeichen.
   OData-Statuswerte sind Zeichenfolgen, zum Beispiel
   `Status eq 'PermanentlyBlocked'`.
@@ -301,6 +308,9 @@ OpenWebUI durchgesetzt werden.
 
 ## Dokumentänderungen
 
+**Dokumentversion 6 – 2026-12-10 09:49 UTC:** Aggregations-Paging und
+Aussagegrenzen für Sandbox-Wartezeiten ergänzt.
+
 **Dokumentversion 5 – 2026-12-06 21:33 UTC:** Nachrichtenrichtung und
 optionale Richtungsfilter für Serverversion v0.1.5 ergänzt.
 
@@ -314,12 +324,11 @@ hinzugefügt. MCP-Server und API-Verhalten unverändert; kein neuer Serverbuild.
 ## Quellenstatus und Aktualisierung
 
 Diese Wissensbasis wurde aus `mcp-server.py`, `docs/BETRIEB.md`,
-`README.md` und `AGENTS.md` der Version v0.1.5 zusammengestellt.
+`README.md` und `AGENTS.md` zusammengestellt und für v0.1.7 aktualisiert.
 Die EntitySet-Liste ist die im Servercode freigegebene Liste; Feldlisten
 und Navigationen sind Beispiele aus den im Code verwendeten Abfragen und
-Toolbeschreibungen. Es fand für dieses Dokument keine Live-Abfrage der
-OData-Metadaten, keine Prüfung der API-Rechte und kein Abruf von
-Produktionsdaten statt.
+Toolbeschreibungen. Das Aggregations-Paging wurde exemplarisch an einem
+Live-Portal geprüft; diese Wissensbasis enthält keine Produktionsdaten.
 
 Nach Änderungen an MCP-Server, NoSpamProxy-Version, API-Berechtigungen
 oder Metadaten diese Datei mit dem aktuellen Schema abgleichen. Im Zweifel

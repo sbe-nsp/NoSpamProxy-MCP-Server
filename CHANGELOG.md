@@ -5,6 +5,26 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.7 – 2026-12-10 09:49 UTC
+
+- `query_message_tracking` unterstützt optional `apply_page=true` für
+  serverseitig sortierte und paginierte `$apply`-Gruppierungen. `order_by`
+  muss alle Gruppierungsschlüssel enthalten; `next_skip` berücksichtigt
+  auch durch das 32.000-Zeichen-Budget verkürzte Seiten.
+- Die Gesamtzahl der Gruppen ist unbekannt. Sich ändernde Daten können
+  Offset-Seiten verschieben; servergesteuerte `@odata.nextLink`-Fortsetzungen
+  werden ausdrücklich als nicht unterstützt gemeldet. Ohne `apply_page`
+  bleibt das bisherige Verhalten erhalten.
+- Sandbox-Verzögerungen: Temporäre Sandbox-Ablehnung anhand der
+  `SandboxAnalysis`-Operation belegen; `MessageId` allein beweist weder
+  eine eindeutige Zuordnung noch eine vollständige Wiederholungsfolge.
+  Teilmengen und nicht zugeordnete Fälle nicht als Gesamtdurchschnitt ausgeben.
+- Kompatibilität: 31 Tools, `.env` und Abhängigkeiten unverändert.
+  Server neu starten und OpenWebUI-Tools sowie Wissensbasis neu laden.
+- Validierung: 80 Mocktests und Syntaxprüfung erfolgreich; Live-Portaltest
+  mit zwei sortierten, überschneidungsfreien Aggregationsseiten erfolgreich.
+  Kein vollständiger Live-Scan und kein Gesamtdurchschnitt ermittelt.
+
 ## Repository-Bereinigung – 2026-12-07 13:38 UTC
 
 - Alte Serverdateien und `old/` aus dem aktuellen Repository-Stand entfernt;

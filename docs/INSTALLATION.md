@@ -2,7 +2,7 @@
 
 **Für:** eine erste Installation ohne vorhandenes Git, Python oder FastMCP
 
-**Serverversion:** v0.1.6 · **Stand:** 07.12.2026
+**Serverversion:** v0.1.7 · **Stand:** 10.12.2026
 
 Ziel: Der Server liegt in `C:\nsp-mcp`, liest seine Einstellungen aus `.env`
 und ist lokal über `http://127.0.0.1:8000/` erreichbar.
@@ -360,9 +360,9 @@ Set-Location C:\nsp-mcp
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Für v0.1.6 sind 77 Mocktests vorhanden. Am Ende sollte `OK` erscheinen.
+Für v0.1.7 sind 80 Mocktests vorhanden. Am Ende sollte `OK` erscheinen.
 
-Bei einem Update auf v0.1.6 bleiben bestehende `.env` und die Installationsbefehle
+Bei einem Update auf v0.1.7 bleiben bestehende `.env` und die Installationsbefehle
 unverändert. Server neu starten und in OpenWebUI die Verbindung bzw.
 Tool-Liste neu laden: Es werden jetzt 31 Tools angeboten, darunter
 `analyze_content_filter_configuration`, `get_sandbox_analyses` und `get_message_operations`.

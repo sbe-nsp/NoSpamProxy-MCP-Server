@@ -433,7 +433,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         async with Client(self.server.mcp) as client:
             result = await client.call_tool("query_message_tracking", {
                 "entity_set": "Actions", "filter_expression": "Name eq 'a@b.example'",
-                "apply": "groupby((Name),aggregate($count as n))", "order_by": "Name"})
+                "apply": "groupby((Name),aggregate($count as n))", "order_by": "Name", "skip": 7})
         data = result.structured_content
         params = [p for p in seen if "$apply" in p][0]
         self.assertEqual(params["$apply"],
@@ -443,8 +443,71 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data["response_size_limited"])
         self.assertGreater(data["returned_rows"], 0)
         self.assertLess(data["returned_rows"], 512)
-        self.assertEqual(data["ignored_options"], ["order_by"])
+        self.assertEqual(data["ignored_options"], ["order_by", "skip"])
         self.assertLessEqual(len(json.dumps(data, indent=2)), 32000)
+
+    async def test_apply_page_continues_after_budget_and_preserves_every_row(self):
+        requests = []
+        rows = [{"Name": f"{i:03}", "payload": "x" * 1500} for i in range(45)]
+
+        def handler(request):
+            params = request.url.params
+            if "$apply" not in params:
+                return httpx.Response(404)
+            requests.append(params)
+            skip, top = int(params["$skip"]), int(params["$top"])
+            return httpx.Response(200, json={"value": rows[skip:skip + top]})
+
+        await self.transport(handler)
+        seen = []
+        skip = 0
+        async with Client(self.server.mcp) as client:
+            while True:
+                result = await client.call_tool("query_message_tracking", {
+                    "entity_set": "Actions", "apply": "groupby((Name),aggregate($count as n))",
+                    "filter_expression": "Decision eq 'Pass'", "order_by": "Name",
+                    "apply_page": True, "top": 30, "skip": skip})
+                data = result.structured_content
+                self.assertLessEqual(len(json.dumps(data, indent=2)), 32000)
+                self.assertIsNone(data["total_rows"])
+                seen.extend(row["Name"] for row in data["value"])
+                if not data["has_more"]:
+                    self.assertIsNone(data["next_skip"])
+                    break
+                self.assertGreater(data["next_skip"], skip)
+                skip = data["next_skip"]
+        self.assertEqual(seen, [row["Name"] for row in rows])
+        self.assertEqual(requests[0]["$top"], "31")
+        self.assertEqual(requests[0]["$orderby"], "Name")
+        self.assertIn("filter(Decision eq 'Pass')/", requests[0]["$apply"])
+        self.assertLess(int(requests[1]["$skip"]), 30)
+
+    async def test_apply_page_rejects_unstable_and_unsupported_paging(self):
+        async with Client(self.server.mcp) as client:
+            for arguments in (
+                {"apply_page": True, "order_by": "Name"},
+                {"apply_page": True, "apply": "groupby((Name,Decision),aggregate($count as n))",
+                 "order_by": "Name"},
+                {"apply_page": True, "apply": "aggregate($count as n)", "order_by": "Name"},
+            ):
+                result = await client.call_tool("query_message_tracking", {"entity_set": "Actions", **arguments})
+                self.assertEqual(result.structured_content["status"], "error")
+        await self.transport(lambda request: httpx.Response(
+            200, json={"value": [{"Name": "x"}], "@odata.nextLink": "https://example.invalid/next"}))
+        async with Client(self.server.mcp) as client:
+            result = await client.call_tool("query_message_tracking", {
+                "entity_set": "Actions", "apply": "groupby((Name),aggregate($count as n))",
+                "order_by": "Name", "apply_page": True})
+        self.assertEqual(result.structured_content["status"], "error")
+
+    async def test_apply_page_fails_when_one_row_cannot_fit(self):
+        await self.transport(lambda request: httpx.Response(
+            200, json={"value": [{"Name": "x", "payload": "x" * 33000}]}))
+        async with Client(self.server.mcp) as client:
+            result = await client.call_tool("query_message_tracking", {
+                "entity_set": "Actions", "apply": "groupby((Name),aggregate($count as n))",
+                "order_by": "Name", "apply_page": True})
+        self.assertEqual(result.structured_content["status"], "error")
 
     async def test_sandbox_analyses_rejects_wrong_engine_and_time(self):
         for row in ({"Operation": {"Type": "MalwareScan"}, "Created": "2026-11-05T12:00:00Z"},

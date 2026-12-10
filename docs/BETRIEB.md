@@ -1,7 +1,7 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.6
-**Dokumentationsstand:** 07.12.2026
+**Version:** v0.1.7
+**Dokumentationsstand:** 10.12.2026
 
 ## 1. Zweck und Grenzen
 
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.6). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.7). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.6 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.7 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -173,7 +173,7 @@ Die folgende Tabelle ordnet alle 31 Tools ein.
 | `get_sandbox_analyses` | Sandbox-Operationen nach Prüfzeitpunkt mit Nachrichtenzusammenfassung, paginiert; `only_detections=true` nur echte Funde |
 | `analyze_content_filter_configuration` | Kompakte Datei-/Vertrauensbedingungen mit konfigurierten Sandbox-/Inhaltsfilteraktionen |
 | `get_message_tracking_metadata` | Tracking-Schema, komplexe Typen, Beschreibungen und deklarierte Grenzen |
-| `query_message_tracking` | Gezielte Tracking-Abfrage; `$apply` mit vorangestelltem Filter und 32.000-Zeichen-Budget, direkte `Operations`-Abfragen gesperrt |
+| `query_message_tracking` | Gezielte Tracking-Abfrage; `$apply` mit vorangestelltem Filter, optionaler Seitenfortsetzung und 32.000-Zeichen-Budget, direkte `Operations`-Abfragen gesperrt |
 | `get_mime_type_statistics` | MIME-Häufigkeiten und Größen mit Aggregations-/Scan-Rückfallwegen |
 | `run_nospamproxy_health_check` | Issues, Tenant, Lizenz, DNS, Domains, Zertifikate und Mailfluss |
 | `analyze_rule_usage` | Regelanwendung im Zeitraum; Aggregation, Belege und Scan-Rückfall |
@@ -195,6 +195,23 @@ Die folgende Tabelle ordnet alle 31 Tools ein.
 Namen und Schlüssel aus Metadaten bzw. vorhandenen Listen übernehmen,
 nicht durchprobieren. 403-/404-Abfragen werden teilweise zwischengespeichert;
 wiederholtes Raten von Schlüsseln kann temporär gesperrt werden.
+
+Für große `$apply`-Gruppierungen `apply_page=true` setzen und in `order_by`
+alle Gruppierungsschlüssel angeben, beispielsweise `MessageTrackId` für
+`groupby((MessageTrackId),aggregate($count as n))`. `top` ist durch
+`NSP_MAX_RESULTS` und maximal 499 begrenzt. Solange `has_more=true` gilt,
+`next_skip` unverändert als nächstes `skip` verwenden. Die Seite kann wegen
+des Antwortbudgets kleiner als `top` sein; `total_rows` ist unbekannt.
+Ein fester Zeitraum verhindert keine Verschiebung durch spätere Einträge
+oder Löschungen. Ohne `apply_page` bleibt `$apply` ungeändert und `skip`
+wird nicht angewendet. Servergesteuerte `@odata.nextLink`-Seiten sind in
+diesem Modus nicht unterstützt und werden als Fehler gemeldet.
+
+Für Sandbox-Wartezeiten ist eine temporäre Ablehnung allein kein Sandbox-
+Beleg; dafür die zugehörige `SandboxAnalysis`-Operation prüfen.
+`MessageId` allein identifiziert eine Wiederholungsfolge nicht zuverlässig.
+Mehrdeutige, nicht zugeordnete und noch offene Fälle sowie Zeitraumgrenzen
+ausweisen; eine Stichprobe nicht als vollständigen Durchschnitt bezeichnen.
 
 Für `search_messages` und `count_messages` kann `query.direction`, für
 `get_message_statistics` der Parameter `direction` gesetzt werden:
@@ -654,8 +671,9 @@ Set-Location C:\nsp-mcp
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-v0.1.6 wurde mit 77 Mocktests geprüft; ein Live-Portaltest für
-diesen Build wurde nicht durchgeführt. Mock-Tests ersetzen
+v0.1.7 wurde mit 80 Mocktests und zwei paginierten Aggregationsseiten an
+einem Live-Portal geprüft. Ein vollständiger Live-Scan wurde nicht durchgeführt.
+Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
 Netzwerk-/Berechtigungseinstellungen können das Verhalten beeinflussen.
 

@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.6", "event": event}
+              "schema_version": 2, "server_version": "v0.1.7", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -1253,7 +1253,9 @@ def server_capabilities() -> dict[str, Any]:
         "get_retries": SETTINGS.retries,
         "api_facts": {
             "aggregation": "$apply groupby/aggregate supported; prefer get_message_statistics, "
-                           "get_blocking_reasons and query_message_tracking(apply=...) over paging.",
+                           "get_blocking_reasons and query_message_tracking(apply=...) over paging. "
+                           "For large groupby results use apply_page=true and order_by all group keys; "
+                           "follow next_skip and report that changing data can shift pages.",
             "max_top": 500,
             "status_filter": "String literals work: Status eq 'PermanentlyBlocked', Status in ('A','B').",
             "message_direction": "Incoming: WasReceivedFromRelayServer eq false; "
@@ -1299,6 +1301,11 @@ def server_capabilities() -> dict[str, Any]:
                        "Use get_sandbox_analyses(hours_back=...) for paged SandboxAnalysis evidence. "
                        "Unknown/timeout/uploaded is not a malware finding; Heimdall alone is not sandbox proof. "
                        "Use get_message_operations for known message IDs.",
+            "sandbox_delay": "For time from temporary sandbox rejection to final acceptance, "
+                             "verify SandboxAnalysis evidence and correlate retries cautiously. "
+                             "MessageId alone does not establish a unique delivery or complete retry history; "
+                             "exclude or explicitly label ambiguous and unmatched cases. "
+                             "Do not present a partial sample as a whole-period average.",
             "sandbox_configuration": "Use analyze_content_filter_configuration for file conditions and "
                                      "configured actions. Configuration is not evidence of actual detections "
                                      "or proof that a mail rule activates the filter set.",
@@ -1843,6 +1850,7 @@ async def query_message_tracking(
     expand: str | None = None,
     count_only: bool = False,
     apply: str | None = None,
+    apply_page: bool = False,
 ) -> Any:
     """Read-only OData query against any Message Tracking EntitySet.
 
@@ -1863,8 +1871,14 @@ async def query_message_tracking(
     Set count_only=true to return only the number of matching records.
     apply: OData $apply for server-side aggregation, e.g.
       "filter(Sent ge 2026-01-01T00:00:00Z)/groupby((Status),aggregate($count as n))".
-    filter_expression is prepended as filter(...) to apply; select/order_by/expand
-    are ignored with apply. Never group by free-text fields like Operation/Data.
+    filter_expression is prepended as filter(...) to apply. By default,
+    select/order_by/expand and skip are ignored with apply.
+    For paged groupby results set apply_page=true, order_by to all group keys,
+    top to the desired page size and skip to the previous next_skip. The server
+    applies ordering/paging; total group count is unknown. Follow has_more and
+    next_skip, including when the response budget shortens a page. Data changes
+    between requests can shift pages; use a fixed period and report limitations.
+    Never group by free-text fields like Operation/Data.
     Sandbox findings: use get_sandbox_analyses(only_detections=true).
     Limits: max 500 rows per request; contains() on addresses needs >= 3 characters;
     For URL evidence, avoid broad Urls/UniqueUrls $expand: query Urls by
@@ -1889,7 +1903,10 @@ async def query_message_tracking(
                          "Use get_message_operations(message_id), or query MessageOperations with "
                          "a time/message filter and expand='Operation'. Do not count Operations directly.")
     validate_query_options(select, order_by, expand)
-    problems = await field_problems(TRACKING, entity_set, select, order_by, expand)
+    if apply_page and (not apply or count_only):
+        raise ValueError("apply_page requires apply and cannot be combined with count_only")
+    problems = await field_problems(TRACKING, entity_set, select,
+                                    None if apply_page else order_by, expand)
     if problems:
         return {"status": "invalid_query", "entity_set": entity_set, **problems,
                 "hint": "Use only the listed property names (case-sensitive); expand accepts navigation properties."}
@@ -1900,9 +1917,12 @@ async def query_message_tracking(
         if filter_expression:
             # $apply ignores a separate $filter; fold it in instead of silently dropping it.
             apply = f"filter({filter_expression})/{apply}"
+        if apply_page:
+            return await paged_apply_result(path, entity_set, apply, order_by, top, skip,
+                                            select, expand)
         rows = await CLIENT.apply(path, apply)
         ignored = [name for name, value in (("select", select), ("order_by", order_by),
-                                            ("expand", expand)) if value]
+                                            ("expand", expand), ("skip", skip)) if value]
         return bounded_apply_result({"entity_set": entity_set, "apply": apply,
                                      **({"ignored_options": ignored} if ignored else {})}, rows)
     if count_only:
@@ -1923,11 +1943,69 @@ async def query_message_tracking(
     return result
 
 
+async def paged_apply_result(path: str, entity_set: str, apply: str, order_by: str | None,
+                             top: int, skip: int, select: str | None, expand: str | None) -> dict[str, Any]:
+    groups = re.findall(r"groupby\s*\(\s*\(([^()]*)\)", apply, re.IGNORECASE)
+    if len(groups) != 1 or not order_by:
+        raise ValueError("apply_page requires one groupby and order_by covering all group keys")
+    keys = [key.strip() for key in groups[0].split(",")]
+    if not keys or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*", key)
+                       for key in keys):
+        raise ValueError("apply_page requires simple groupby property paths")
+    order_fields = [part.strip().split()[0] for part in order_by.split(",") if part.strip()]
+    if not set(keys).issubset(order_fields):
+        raise ValueError("apply_page order_by must include every groupby key for stable paging")
+    page_size = min(max(top, 1), SETTINGS.max_results, 499)
+    offset = max(skip, 0)
+    data = await CLIENT.request("GET", path, params={
+        "$apply": apply, "$orderby": order_by, "$top": page_size + 1, "$skip": offset,
+    })
+    if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
+            or not all(isinstance(row, dict) for row in data["value"])):
+        raise NspError("Aggregation page response contained no valid value collection")
+    if data.get("@odata.nextLink"):
+        raise NspError("Aggregation returned server-driven paging; offset continuation is not supported")
+    if len(data["value"]) > page_size + 1:
+        raise NspError("Aggregation ignored the requested page size")
+    rows = [{k: v for k, v in row.items() if not k.startswith("@odata")} for row in data["value"]]
+    available = min(page_size, len(rows))
+    ignored = [name for name, value in (("select", select), ("expand", expand)) if value]
+
+    def build(count: int) -> dict[str, Any]:
+        more = count < len(rows)
+        return {
+            "entity_set": entity_set, "apply": apply, "order_by": order_by,
+            "skip": offset, "page_size": page_size, "row_count": count,
+            "returned_rows": count, "total_rows": None, "value": rows[:count],
+            "has_more": more, "next_skip": offset + count if more else None,
+            "response_size_limited": count < available,
+            **({"ignored_options": ignored} if ignored else {}),
+            "limitations": [
+                "The total group count is unknown. Follow next_skip until has_more is false.",
+                "Paging requires the API to honor ordering and offsets; concurrent data changes "
+                "can shift pages even when all group keys are ordered.",
+            ],
+        }
+
+    low, high = 0, available
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(json.dumps(build(middle), indent=2)) <= 32000:
+            low = middle
+        else:
+            high = middle - 1
+    result = build(low)
+    if len(json.dumps(result, indent=2)) > 32000 or (available and not low):
+        raise NspError("One aggregation row or its query context exceeds the 32000-character response limit")
+    return result
+
+
 def bounded_apply_result(context: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Keep aggregation output within the 32000-character budget; report, never hide, the cut."""
     hint = ("Aggregation result exceeds the response budget; only the first rows are shown. "
-            "Group by low-cardinality fields (Status, Name, Decision), add a filter, or "
-            "use a dedicated tool. Do not group by free-text fields such as Operation/Data.")
+            "For grouped results use apply_page=true with order_by covering all group keys "
+            "and follow next_skip, or group by low-cardinality fields or use a dedicated tool. "
+            "Do not group by free-text fields such as Operation/Data.")
 
     def build(count: int) -> dict[str, Any]:
         limited = count < len(rows)
