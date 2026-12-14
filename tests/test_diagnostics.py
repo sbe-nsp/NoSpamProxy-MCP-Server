@@ -385,7 +385,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(self.server.NspError, "exceeds"):
             self.server.operation_page(rows, 25, 0, {}, compact=True)
 
-    async def test_sandbox_only_detections_prefilters_and_verifies_rows(self):
+    async def test_sandbox_only_detections_scans_pages_and_verifies_rows(self):
         infected = json.dumps({"sandboxAnalysisStatus": "PermanentlyRejected", "sandboxAnalysisResults": [
             {"fileName": "test.docx", "status": "Infected", "action": "RejectMailPermanently"}]})
         false_hit = json.dumps({"sandboxAnalysisStatus": "NoMalwareFound", "sandboxAnalysisResults": [
@@ -411,15 +411,80 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                                                 {"hours_back": 2400, "only_detections": True})
                 plain = await client.call_tool("get_sandbox_analyses", {"hours_back": 48})
         data = result.structured_content
-        self.assertIn("contains(Operation/Data,'Infected')", seen[0])
+        self.assertNotIn("contains(Operation/Data", seen[0])
         self.assertNotIn("Infected", seen[1])
         self.assertEqual(data["hours_back"], 2400)
+        self.assertEqual(data["scanned_operations_on_page"], 2)
         self.assertEqual(data["confirmed_detections_on_page"], 1)
         detection = data["value"][0]["sandbox_detection"]
         self.assertTrue(detection["confirmed"])
         self.assertEqual(detection["infected_files"][0]["file_name"], "test.docx")
-        self.assertFalse(data["value"][1]["sandbox_detection"]["confirmed"])
+        self.assertEqual(data["row_count"], 1)
         self.assertFalse(plain.structured_content["only_detections"])
+
+    async def test_sandbox_empty_detection_page_advances_by_scanned_rows(self):
+        requests = []
+        def handler(request):
+            skip = int(request.url.params["$skip"])
+            requests.append(skip)
+            rows = [
+                {"Id": i, "MessageTrackId": i, "Created": "2026-11-05T12:00:00Z",
+                 "Operation": {"Type": "SandboxAnalysis", "Data": json.dumps({
+                     "sandboxAnalysisStatus": "PermanentlyRejected" if i == 1 else "NoMalwareFound"})}}
+                for i in (3, 2, 1)
+            ]
+            return httpx.Response(200, json={"value": rows[skip:skip+3]})
+
+        await self.transport(handler)
+        fixed_now = self.server.datetime.fromisoformat("2026-11-06T12:00:00+00:00")
+        with patch.object(self.server, "datetime", wraps=self.server.datetime) as clock:
+            clock.now.return_value = fixed_now
+            async with Client(self.server.mcp) as client:
+                first = (await client.call_tool("get_sandbox_analyses",
+                         {"hours_back": 48, "top": 2, "only_detections": True})).structured_content
+                second = (await client.call_tool("get_sandbox_analyses",
+                          {"hours_back": 48, "top": 2, "skip": first["next_skip"],
+                           "only_detections": True})).structured_content
+        self.assertEqual(first["value"], [])
+        self.assertTrue(first["has_more"])
+        self.assertEqual(first["scanned_operations_on_page"], 2)
+        self.assertEqual(first["next_skip"], 2)
+        self.assertEqual(second["confirmed_detections_on_page"], 1)
+        self.assertEqual(second["value"][0]["Id"], 1)
+        self.assertFalse(second["has_more"])
+        self.assertEqual(requests, [0, 2])
+
+    async def test_sandbox_detection_scan_surfaces_unparseable_evidence(self):
+        await self.transport(lambda request: httpx.Response(200, json={"value": [{
+            "Id": 1, "MessageTrackId": 1, "Created": "2026-11-05T12:00:00Z",
+            "Operation": {"Type": "SandboxAnalysis", "Data": "not-json"}}]}))
+        fixed_now = self.server.datetime.fromisoformat("2026-11-06T12:00:00+00:00")
+        with patch.object(self.server, "datetime", wraps=self.server.datetime) as clock:
+            clock.now.return_value = fixed_now
+            async with Client(self.server.mcp) as client:
+                result = (await client.call_tool("get_sandbox_analyses",
+                          {"hours_back": 48, "only_detections": True})).structured_content
+        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["value"][0]["parse_error"], "operation_data_invalid_json")
+        self.assertEqual(result["confirmed_detections_on_page"], 0)
+
+    async def test_sandbox_detection_continuation_respects_response_size(self):
+        rows = [{"Id": i, "MessageTrackId": i, "Created": "2026-11-05T12:00:00Z",
+                 "Operation": {"Type": "SandboxAnalysis", "Data": json.dumps({
+                     "sandboxAnalysisStatus": "NoMalwareFound", "data": "x" * 14000})}}
+                for i in (3, 2, 1)]
+        await self.transport(lambda request: httpx.Response(200, json={"value": rows}))
+        fixed_now = self.server.datetime.fromisoformat("2026-11-06T12:00:00+00:00")
+        with patch.object(self.server, "datetime", wraps=self.server.datetime) as clock:
+            clock.now.return_value = fixed_now
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("get_sandbox_analyses",
+                        {"hours_back": 48, "top": 3, "only_detections": True})).structured_content
+        self.assertTrue(data["response_size_limited"])
+        self.assertTrue(data["has_more"])
+        self.assertEqual(data["value"], [])
+        self.assertGreater(data["scanned_operations_on_page"], 0)
+        self.assertEqual(data["next_skip"], data["scanned_operations_on_page"])
 
     async def test_apply_folds_filter_and_bounds_response(self):
         seen = []
@@ -943,6 +1008,27 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(data["error_code"], "transport_error")
                     self.assertIn("UrlVisits", data["hint"])
                     self.assertIn("not evidence", data["hint"])
+        self.assertEqual(len(requests), 2)
+
+    async def test_message_operations_aggregation_timeout_is_not_retried(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            raise httpx.ReadTimeout("timeout", request=request)
+
+        await self.transport(handler)
+        with patch.object(self.server, "field_problems", AsyncMock(return_value=None)):
+            async with Client(self.server.mcp) as client:
+                for paged in (False, True):
+                    arguments = {
+                        "entity_set": "MessageOperations",
+                        "apply": "groupby((Id),aggregate($count as n))",
+                    }
+                    if paged:
+                        arguments.update(apply_page=True, order_by="Id")
+                    data = (await client.call_tool("query_message_tracking", arguments)).structured_content
+                    self.assertEqual(data["error_code"], "transport_error")
+                    self.assertIn("get_sandbox_analyses", data["hint"])
         self.assertEqual(len(requests), 2)
 
     async def test_url_query_hints_and_414_guidance(self):

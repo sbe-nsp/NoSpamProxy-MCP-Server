@@ -1,6 +1,6 @@
 # NoSpamProxy MCP – Wissensbasis für OpenWebUI
 
-**Dokumentversion:** 6 · **Stand:** 2026-12-10 09:49 UTC · **Servercode:** v0.1.7
+**Dokumentversion:** 7 · **Stand:** 2026-12-14 13:37 UTC · **Servercode:** v0.1.8
 
 **Quelle:** Repository-Code und Projektdokumentation. Für dieses Dokument
 wurden keine Live-Metadaten oder Produktionsdatensätze abgerufen.
@@ -60,7 +60,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 - Die API-Pfade im Servercode sind `/api/message-tracking` und `/odata/v4`.
   Die tatsächliche Basis-URL kommt aus `NSP_BASE_URL`; sie ist nicht in
   dieser Wissensbasis festgelegt.
-- Die Versionskennung `v0.1.7` bezeichnet den MCP-Server. Eine vom
+- Die Versionskennung `v0.1.8` bezeichnet den MCP-Server. Eine vom
   `ApiVersion`-Singleton gelieferte NoSpamProxy-Version wurde hier nicht
   ermittelt.
 - Bereits aus aktuellen Toolbeschreibungen oder erfolgreichen Antworten
@@ -163,6 +163,10 @@ Portal verfügbar ist, muss über Metadaten und Berechtigungen geprüft werden.
 - `get_sandbox_analyses`: `hours_back` 1–8760 (bis 365 Tage),
   Standard 24 Stunden; `top` maximal 200 und zusätzlich durch
   `NSP_MAX_RESULTS` begrenzt. Zeitraum ist `MessageOperations.Created`.
+  Bei `only_detections=true` zählt `top` geprüfte Operationen, nicht
+  Funde. Auch bei leeren Ergebnisseiten `next_skip` folgen, bis
+  `has_more=false`; fehlerhafte JSON-Daten sind unvollständige Belege.
+  `scanned_operations_on_page` zählt die geprüften Operationen.
 - Allgemeine Listen begrenzen `$top` durch `NSP_MAX_RESULTS`
   (Standard 100, konfigurierbar 1–500). Einige Fachtools haben eigene,
   niedrigere Obergrenzen. Paging immer anhand der Tool-Antwort
@@ -330,7 +334,7 @@ hinzugefügt. MCP-Server und API-Verhalten unverändert; kein neuer Serverbuild.
 ## Quellenstatus und Aktualisierung
 
 Diese Wissensbasis wurde aus `mcp-server.py`, `docs/BETRIEB.md`,
-`README.md` und `AGENTS.md` zusammengestellt und für v0.1.7 aktualisiert.
+`README.md` und `AGENTS.md` zusammengestellt und für v0.1.8 aktualisiert.
 Die EntitySet-Liste ist die im Servercode freigegebene Liste; Feldlisten
 und Navigationen sind Beispiele aus den im Code verwendeten Abfragen und
 Toolbeschreibungen. Das Aggregations-Paging wurde exemplarisch an einem

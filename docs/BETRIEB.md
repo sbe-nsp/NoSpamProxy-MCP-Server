@@ -1,7 +1,7 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.7
-**Dokumentationsstand:** 10.12.2026
+**Version:** v0.1.8
+**Dokumentationsstand:** 14.12.2026
 
 ## 1. Zweck und Grenzen
 
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.7). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.8). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.7 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.8 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -436,16 +436,27 @@ Beweis, dass keine Prüfung stattfand.
 `Heimdall` allein ebenfalls kein Sandbox-Beweis. Ein allgemeiner
 Antivirus-Treffer macht nicht automatisch alle Anhänge infiziert.
 
-Ab v0.1: `get_sandbox_analyses(..., only_detections=true)` ergänzt den
-Serverfilter `contains(Operation/Data,'Infected') or
-contains(Operation/Data,'PermanentlyRejected')`. Jede Zeile erhält
+Ab v0.1.8 liest `get_sandbox_analyses(..., only_detections=true)` eine
+begrenzte Seite aller Sandbox-Operationen und prüft die Funde lokal.
+`top` begrenzt die geprüften Operationen, nicht die Anzahl der Funde;
+`scanned_operations_on_page` gibt die tatsächlich geprüfte Anzahl an.
+`row_count` zählt zurückgegebene Zeilen, einschließlich nicht lesbarer
+Operationen. Auch bei einer leeren Seite `next_skip` folgen, solange
+`has_more=true`; andernfalls ist die Fundsuche unvollständig. Viele Seiten
+können langsam sein. Jede zurückgegebene Zeile erhält
 `sandbox_detection` mit `confirmed`, `sandbox_status` und
 `infected_files` (`file_name`, `status`, `action`). `confirmed=true` gilt
 nur bei Dateistatus `Infected` oder `sandboxAnalysisStatus`
-`PermanentlyRejected`; Vorauswahl-Treffer mit `confirmed=false` (z. B.
-„Infected“ nur im Dateinamen) sind keine Funde.
+`PermanentlyRejected`; ungültiges JSON bleibt als unvollständiger Beleg
+sichtbar und ist kein bestätigter Fund.
 `confirmed_detections_on_page` zählt bestätigte Zeilen der Seite.
 Ohne den Parameter bleibt das Verhalten unverändert.
+
+`query_message_tracking` wiederholt einen Lesetimeout bei `$apply` auf
+`MessageOperations` nicht automatisch: Solche Abfragen können sehr teuer
+sein. Für Sandbox-Funde bevorzugt das Fachtool nutzen; andere Analysen
+mit kleineren Zeiträumen oder gezielten Filtern erneut versuchen. Ein
+Timeout ist kein Nullergebnis.
 
 `diagnose_message` gibt ab v0.1 erfolgreich geparste Operationen nur noch
 als `parsed_data` aus (`Operation.Data` entfällt, `output_format` =
@@ -671,8 +682,8 @@ Set-Location C:\nsp-mcp
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-v0.1.7 wurde mit 80 Mocktests und zwei paginierten Aggregationsseiten an
-einem Live-Portal geprüft. Ein vollständiger Live-Scan wurde nicht durchgeführt.
+v0.1.8 wurde mit Mocktests und zwei fortgesetzten Sandbox-Seiten an einem
+Live-Portal geprüft. Ein vollständiger Live-Scan wurde nicht durchgeführt.
 Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
 Netzwerk-/Berechtigungseinstellungen können das Verhalten beeinflussen.

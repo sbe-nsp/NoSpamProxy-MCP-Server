@@ -5,6 +5,23 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.8 – 2026-12-14 13:37 UTC
+
+- Sandbox-Fundsuche liest begrenzte Seiten ohne langsamen Textfilter und
+  prüft Funde lokal anhand der Operationen. Leere Ergebnisseiten können
+  weitere Treffer haben: `next_skip` bis zum Ende folgen. Die neue Angabe
+  `scanned_operations_on_page` zählt geprüfte Vorgänge, nicht Funde.
+- Fehlerhafte Operationen bleiben sichtbar; eine größenbedingt verkürzte
+  Seite behält die Kennzeichnung `response_size_limited`.
+- `MessageOperations`-Aggregationen werden bei einem Lesetimeout nicht
+  mehrfach identisch wiederholt; der Fehler empfiehlt eine engere Abfrage.
+  Andere Fehler und Abfragen behalten ihre bisherigen Wiederholungsregeln.
+- Kompatibilität: 31 Tools, `.env` und Abhängigkeiten unverändert. Server
+  neu starten und OpenWebUI-Tool-Liste sowie Wissensbasis aktualisieren.
+- Validierung: Mocktests für leere Seiten, Fortsetzung, Größenlimit,
+  fehlerhafte Belege und Timeout; Live-Portaltest mit zwei fortgesetzten
+  Sieben-Tage-Seiten erfolgreich. Kein vollständiger Live-Scan durchgeführt.
+
 ## v0.1.7 – 2026-12-10 09:49 UTC
 
 - `query_message_tracking` unterstützt optional `apply_page=true` für

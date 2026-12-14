@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.7", "event": event}
+              "schema_version": 2, "server_version": "v0.1.8", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -421,7 +421,8 @@ class NspClient:
         return r
 
     async def request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
-                      json_body: Any = None, retry_limit: int | None = None) -> Any:
+                      json_body: Any = None, retry_limit: int | None = None,
+                      retry_read_timeout: bool = True) -> Any:
         if not path.startswith("/") or path.startswith("//") or "://" in path:
             raise NspError("Only relative API paths are allowed")
         resource = self.resource_of(path)
@@ -440,7 +441,7 @@ class NspClient:
             try:
                 r = await self._send(method, path, params, json_body)
             except httpx.TransportError as exc:
-                if attempt >= retries:
+                if attempt >= retries or (not retry_read_timeout and isinstance(exc, httpx.ReadTimeout)):
                     raise NspError(f"NoSpamProxy connection error: {type(exc).__name__}: {exc}") from exc
                 diagnostic_retry("transport_error")
                 await asyncio.sleep(0.5 * 2 ** attempt)
@@ -506,9 +507,11 @@ class NspClient:
             # Set without count support: count the (small) collection client-side.
             return len(await load_all(path, {"$filter": filter_expression} if filter_expression else None))
 
-    async def apply(self, path: str, expression: str, *, retry_limit: int | None = None) -> list[dict[str, Any]]:
+    async def apply(self, path: str, expression: str, *, retry_limit: int | None = None,
+                    retry_read_timeout: bool = True) -> list[dict[str, Any]]:
         """Server-side OData $apply aggregation (groupby/aggregate/filter)."""
-        data = await self.request("GET", path, params={"$apply": expression}, retry_limit=retry_limit)
+        data = await self.request("GET", path, params={"$apply": expression}, retry_limit=retry_limit,
+                                  retry_read_timeout=retry_read_timeout)
         if not isinstance(data, dict) or not isinstance(data.get("value"), list):
             raise NspError("Aggregation response contained no value collection")
         rows = data["value"]
@@ -603,6 +606,8 @@ def tool_error(exc: Exception) -> dict[str, Any]:
         if isinstance(exc.__cause__, httpx.ReadTimeout):
             hint = ("The API read timed out. Narrow the time range and filters; for Urls/UniqueUrls "
                     "query URL instances, messages and UrlVisits separately instead of broad $expand. "
+                    "For sandbox detections use get_sandbox_analyses(only_detections=true) and "
+                    "follow next_skip even on empty pages; avoid expensive MessageOperations aggregations. "
                     "A timeout is not evidence that no results exist.")
         return {
             "status": "error",
@@ -1576,7 +1581,7 @@ def operation_page(rows: list[dict[str, Any]], top: int, skip: int,
 def bounded_evidence_page(result: dict[str, Any], rows: list[dict[str, Any]],
                           skip: int, label: str) -> dict[str, Any]:
     had_rows = bool(rows)
-    result["response_size_limited"] = False
+    result["response_size_limited"] = result.get("response_size_limited", False)
     while len(json.dumps(result, indent=2)) > 32000 and result["value"]:
         result["value"].pop()
         result["response_size_limited"] = True
@@ -1593,10 +1598,6 @@ def bounded_evidence_page(result: dict[str, Any], rows: list[dict[str, Any]],
                        "Use a targeted query with a smaller select/expand; "
                        "the evidence was not silently truncated.")
     return result
-
-
-SANDBOX_DETECTION_FILTER = ("(contains(Operation/Data,'Infected') "
-                            "or contains(Operation/Data,'PermanentlyRejected'))")
 
 
 def sandbox_detection(parsed: Any) -> dict[str, Any]:
@@ -1622,9 +1623,9 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
 
     Use for sandbox rejections/detections, NOT malwareScan action searches.
     For "mails rejected because the sandbox found something" use
-    only_detections=true: one call returns only rows with a per-file status
-    Infected or sandboxAnalysisStatus PermanentlyRejected (server-side prefilter,
-    verified per row in sandbox_detection). Do not page through all outcomes.
+    only_detections=true: scan one bounded page of sandbox operations and
+    return confirmed detections plus unparseable evidence. An empty page can
+    still have has_more=true: follow next_skip until it is null.
     hours_back accepts up to 8760 (365 days).
     Period is MessageOperations.Created (check time), not message Sent.
     Compact output: only required message fields, parsed operation JSON once,
@@ -1642,8 +1643,6 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
     start = end - timedelta(hours=hours_back)
     flt = (f"Operation/Type eq 'SandboxAnalysis' and Created ge {utc_iso(start)} "
            f"and Created le {utc_iso(end)}")
-    if only_detections:
-        flt += f" and {SANDBOX_DETECTION_FILTER}"
     data = await CLIENT.request("GET", f"{TRACKING}/MessageOperations", params={
         "$filter": flt,
         "$expand": "Operation,MessageTrackSummary($select=Id,Sender,HeaderFrom,FirstRecipient,"
@@ -1653,6 +1652,8 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
     if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
             or not all(isinstance(row, dict) for row in data["value"])):
         raise NspError("Sandbox analysis response is not a valid collection")
+    if data.get("@odata.nextLink"):
+        raise NspError("Sandbox analysis returned unsupported server-driven paging")
     for row in data["value"]:
         operation = row.get("Operation")
         if not isinstance(operation, dict) or operation.get("Type") != "SandboxAnalysis":
@@ -1670,8 +1671,9 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
         "period_basis": "operation_created", "hours_back": hours_back,
         "only_detections": only_detections,
         "malware_case_count": None,
-        "sandbox_scope": ("Server-side prefiltered detection candidates, verified per row in "
-                          "sandbox_detection; rows with confirmed=false are not findings. "
+        "sandbox_scope": ("One bounded page of sandbox operations is scanned locally for confirmed "
+                          "detections; unparseable rows are retained as incomplete evidence. "
+                          "An empty result can have more pages: follow next_skip. "
                           if only_detections else
                           "All outcomes, not only malware; ") +
                          "Rows are operation records, not unique messages. "
@@ -1680,6 +1682,11 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
     for row in result["value"]:
         row["sandbox_detection"] = sandbox_detection(row.get("parsed_data"))
     result = bounded_evidence_page(result, data["value"], skip, "operation")
+    if only_detections:
+        result["scanned_operations_on_page"] = result["row_count"]
+        result["value"] = [row for row in result["value"]
+                           if row["sandbox_detection"]["confirmed"] or row["parse_error"]]
+        result["row_count"] = len(result["value"])
     result["confirmed_detections_on_page"] = sum(
         1 for row in result["value"] if row["sandbox_detection"]["confirmed"])
     return result
@@ -1920,7 +1927,7 @@ async def query_message_tracking(
         if apply_page:
             return await paged_apply_result(path, entity_set, apply, order_by, top, skip,
                                             select, expand)
-        rows = await CLIENT.apply(path, apply)
+        rows = await CLIENT.apply(path, apply, retry_read_timeout=entity_set != "MessageOperations")
         ignored = [name for name, value in (("select", select), ("order_by", order_by),
                                             ("expand", expand), ("skip", skip)) if value]
         return bounded_apply_result({"entity_set": entity_set, "apply": apply,
@@ -1959,7 +1966,7 @@ async def paged_apply_result(path: str, entity_set: str, apply: str, order_by: s
     offset = max(skip, 0)
     data = await CLIENT.request("GET", path, params={
         "$apply": apply, "$orderby": order_by, "$top": page_size + 1, "$skip": offset,
-    })
+    }, retry_read_timeout=entity_set != "MessageOperations")
     if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
             or not all(isinstance(row, dict) for row in data["value"])):
         raise NspError("Aggregation page response contained no valid value collection")
