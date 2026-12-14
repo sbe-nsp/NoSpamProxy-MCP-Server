@@ -1,6 +1,6 @@
 # NoSpamProxy MCP – Wissensbasis für OpenWebUI
 
-**Dokumentversion:** 8 · **Stand:** 2026-12-14 14:01 UTC · **Servercode:** v0.1.9
+**Dokumentversion:** 9 · **Stand:** 2026-12-14 14:09 UTC · **Servercode:** v0.1.10
 
 **Quelle:** Repository-Code und Projektdokumentation. Für dieses Dokument
 wurden keine Live-Metadaten oder Produktionsdatensätze abgerufen.
@@ -60,7 +60,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 - Die API-Pfade im Servercode sind `/api/message-tracking` und `/odata/v4`.
   Die tatsächliche Basis-URL kommt aus `NSP_BASE_URL`; sie ist nicht in
   dieser Wissensbasis festgelegt.
-- Die Versionskennung `v0.1.9` bezeichnet den MCP-Server. Eine vom
+- Die Versionskennung `v0.1.10` bezeichnet den MCP-Server. Eine vom
   `ApiVersion`-Singleton gelieferte NoSpamProxy-Version wurde hier nicht
   ermittelt.
 - Bereits aus aktuellen Toolbeschreibungen oder erfolgreichen Antworten
@@ -99,12 +99,12 @@ Kandidatenmittelwert belegt keine exakten SMTP-Annahmezeiten. Unvollständige
 Abfragen, Ausschlüsse und die zeitlichen Grenzen in der Werkzeugantwort
 bei der Darstellung immer nennen.
 
-Nachrichtenrichtung: Der Server ordnet `WasReceivedFromRelayServer eq false`
-der Richtung `incoming` und `true` der Richtung `outgoing` zu. Die Metadaten
-eines getesteten Portals beschreiben das Gegenteil. Diese Zuordnung anhand
-bekannter Nachrichten im eigenen Portal überprüfen und unbestätigte
-Richtungsergebnisse nicht als gesichert ausgeben. Ohne Richtungsfilter
-werden beide Richtungen berücksichtigt.
+Nachrichtenrichtung: `WasReceivedFromRelayServer eq false` bedeutet
+`incoming` (eingehend), `true` bedeutet `outgoing` (ausgehend). Eine
+gegenteilige Feldbeschreibung in den API-Metadaten ist falsch. Der Server
+bewahrt die ursprüngliche Beschreibung und ergänzt beim Feldabruf einen
+korrigierenden Interpretationshinweis. Ohne Richtungsfilter werden beide
+Richtungen berücksichtigt.
 
 ## Vergleichsreport über 14 Tage
 
@@ -134,10 +134,9 @@ werden beide Richtungen berücksichtigt.
   Detaildaten, nicht unterstützte Abfragen und unbekannte Werte ausdrücklich
   nennen statt Null oder einen Trend zu erfinden.
 - Für TLS-Verteilungen nach `WasReceivedFromRelayServer` und `TlsProtocol`
-  gruppieren. Die Richtung zuvor unabhängig verifizieren. `TlsProtocol`
-  beschreibt die empfangende Verbindung, nicht zwingend den ausgehenden
-  Zustell-Hop. Prozentwerte je Richtung auf deren bekannte Grundgesamtheit
-  beziehen und unbekannte Werte getrennt ausweisen.
+  gruppieren. `TlsProtocol` beschreibt die empfangende Verbindung, nicht
+  zwingend den ausgehenden Zustell-Hop. Prozentwerte je Richtung auf deren
+  bekannte Grundgesamtheit beziehen und unbekannte Werte getrennt ausweisen.
 - „Outbreak Detection“ im Report als „32 Guards Engine“ bezeichnen.
   Darstellung und Befund nicht verwechseln: `WasRecalled` belegt für sich
   genommen weder die Anzahl der Recall-Ereignisse noch deren Ursache.
@@ -370,7 +369,7 @@ hinzugefügt. MCP-Server und API-Verhalten unverändert; kein neuer Serverbuild.
 ## Quellenstatus und Aktualisierung
 
 Diese Wissensbasis wurde aus `mcp-server.py`, `docs/BETRIEB.md`,
-`README.md` und `AGENTS.md` zusammengestellt und für v0.1.9 aktualisiert.
+`README.md` und `AGENTS.md` zusammengestellt und für v0.1.10 aktualisiert.
 Die EntitySet-Liste ist die im Servercode freigegebene Liste; Feldlisten
 und Navigationen sind Beispiele aus den im Code verwendeten Abfragen und
 Toolbeschreibungen. Das Aggregations-Paging wurde exemplarisch an einem

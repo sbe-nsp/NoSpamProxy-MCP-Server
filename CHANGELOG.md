@@ -5,6 +5,23 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.10 – 2026-12-14 14:09 UTC
+
+- Die vom Anwender bestätigte Nachrichtenrichtung wird eindeutig dokumentiert:
+  `WasReceivedFromRelayServer=false` bedeutet eingehend, `true` ausgehend.
+  Eine gegenteilige API-Metadatenbeschreibung ist falsch. Die bestehenden
+  Filter bleiben unverändert.
+- `get_message_tracking_metadata` bewahrt die Originalbeschreibung und
+  ergänzt bei diesem Feld einen korrigierenden Interpretationshinweis.
+  Toolbeschreibungen, Serverfähigkeiten und Statistikantworten nennen
+  statt einer ungeklärten Warnung die bestätigte Zuordnung.
+- Kompatibilität: 31 Tools, `.env`, Abhängigkeiten und Filter unverändert.
+  Server neu starten und OpenWebUI-Tool-Liste sowie Wissensbasis aktualisieren.
+- Validierung: Mocktests für beide Richtungsfilter, Statistik-Hinweise und
+  den Metadatenabruf; live Metadatenhinweis und richtungsgefilterte
+  Statistikabfragen geprüft. Die fachliche Zuordnung wurde vom Anwender
+  bestätigt, nicht durch diese Abfragen unabhängig nachgewiesen.
+
 ## v0.1.9 – 2026-12-14 14:01 UTC
 
 - Sandbox-Fundsuche sortiert Nichttreffer vor dem Antwortgrößenlimit aus;

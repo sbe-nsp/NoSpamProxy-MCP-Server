@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.9", "event": event}
+              "schema_version": 2, "server_version": "v0.1.10", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -1188,6 +1188,12 @@ DeliveryStatus = Literal[
 MessageDirection = Literal["incoming", "outgoing"]
 
 
+MESSAGE_DIRECTION_HINT = (
+    "WasReceivedFromRelayServer: false means incoming, true means outgoing. "
+    "The opposite description in some API metadata is incorrect."
+)
+
+
 def direction_filter(direction: MessageDirection) -> str:
     value = {"incoming": "false", "outgoing": "true"}[direction]
     return f"WasReceivedFromRelayServer eq {value}"
@@ -1203,8 +1209,7 @@ class SearchMessagesInput(BaseModel):
     rule_name: str | None = None
     status: DeliveryStatus | None = None
     direction: MessageDirection | None = Field(
-        default=None, description="Current mapping: incoming uses WasReceivedFromRelayServer eq false; "
-                                  "outgoing uses true. Portal metadata may contradict it; verify locally.")
+        default=None, description=MESSAGE_DIRECTION_HINT)
     hours_back: int = Field(default=24, description="1-2160 (90 days); values outside are clamped.")
     top: int = Field(default=50, description="1-500; values outside are clamped.")
     skip: int = Field(default=0, description="0-1000000; values outside are clamped.")
@@ -1278,8 +1283,7 @@ def server_capabilities() -> dict[str, Any]:
                            "follow next_skip and report that changing data can shift pages.",
             "max_top": 500,
             "status_filter": "String literals work: Status eq 'PermanentlyBlocked', Status in ('A','B').",
-            "message_direction": "Current mapping: incoming uses WasReceivedFromRelayServer eq false; "
-                                 "outgoing uses true. Portal metadata may contradict it; verify locally.",
+            "message_direction": MESSAGE_DIRECTION_HINT,
             "address_contains_min_length": 3,
             "operations_queries_disabled": True,
             "operations_direct_queries": "Disabled: portal ignores filters/top and returns global data. "
@@ -1342,8 +1346,8 @@ async def search_messages(query: SearchMessagesInput) -> dict[str, Any]:
     questions about why a message was blocked need no further detail calls.
     For the last 30 rejected mails use status=PermanentlyBlocked, top=30.
     rule_name means the configured rule name, not a filter or action name.
-    direction incoming currently filters WasReceivedFromRelayServer=false, outgoing true.
-    Portal metadata may contradict this mapping; verify it against known messages.
+    direction incoming filters WasReceivedFromRelayServer=false, outgoing true.
+    The opposite description in some API metadata is incorrect.
     """
     top = min(query.top, SETTINGS.max_results)
 
@@ -1852,6 +1856,8 @@ async def get_message_tracking_metadata(entity_set: str | None = None,
     Large enums are omitted from the overview with their count; request an exact
     field using field=<property name> to retrieve all enum names and definitions.
     Descriptions are documentation only; field/enum definitions take precedence.
+    For MessageTrackSummaries.WasReceivedFromRelayServer, false is incoming and
+    true is outgoing; the opposite description in some API metadata is incorrect.
     A declared field or claim does not guarantee a query succeeds or the key has access.
     """
     if field and not entity_set:
@@ -1878,6 +1884,10 @@ async def get_message_tracking_metadata(entity_set: str | None = None,
                     prop["enum_values_omitted"] = len(values)
                     prop["enum_hint"] = ("Call get_message_tracking_metadata with this entity_set "
                                          "and field to retrieve the enum.")
+        if entity_set == "MessageTrackSummaries" or info.get("type") == "MessageTrackSummary":
+            for prop in info["properties"]:
+                if prop["name"] == "WasReceivedFromRelayServer":
+                    prop["interpretation_hint"] = MESSAGE_DIRECTION_HINT
         return info
     return index.overview()
 
@@ -1908,8 +1918,8 @@ async def query_message_tracking(
     on MessageTrackSummaries; unbounded address filters scan all history (slow).
     For counts by message date group MessageTrackSummaries by WasRecalled using
     get_message_statistics; it counts tracking rows, not recall events.
-    On MessageTrackSummaries, the current mapping is incoming=false and outgoing=true.
-    Portal metadata may contradict this mapping; verify it against known messages.
+    On MessageTrackSummaries, incoming=false and outgoing=true.
+    The opposite description in some API metadata is incorrect.
     For Actions/Attachments use MessageTrackId or metadata-confirmed parent
     navigation paths, not guessed top-level Sent or Action fields.
     select/order_by allow metadata-confirmed paths such as MessageTrackSummary/Sent.
@@ -2988,7 +2998,7 @@ async def get_message_statistics(
     status="PermanentlyBlocked" for the top blocked senders; ["TlsProtocol"]
     for transport security; ["Scl"] for the spam score distribution.
     direction incoming filters WasReceivedFromRelayServer eq false; outgoing eq true.
-    Portal metadata may contradict this direction mapping; verify it against known messages.
+    The opposite direction description in some API metadata is incorrect.
     end_utc fixes the exclusive period end for adjacent comparison periods.
     TlsProtocol describes the SMTP connection receiving the message, not
     the outbound SMTP hop to the external recipient.
@@ -3027,7 +3037,7 @@ async def get_message_statistics(
         **({"interpretation_hints": (
             (["TlsProtocol describes the connection receiving the message, not the outgoing delivery hop."]
              if "TlsProtocol" in fields else []) +
-            (["The direction mapping may contradict portal metadata; verify it against known messages."]
+            ([MESSAGE_DIRECTION_HINT]
              if direction or "WasReceivedFromRelayServer" in fields else [])
         )} if "TlsProtocol" in fields or direction or "WasReceivedFromRelayServer" in fields else {}),
     }

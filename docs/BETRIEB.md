@@ -1,6 +1,6 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.9
+**Version:** v0.1.10
 **Dokumentationsstand:** 14.12.2026
 
 ## 1. Zweck und Grenzen
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.9). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.10). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.9 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.10 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -217,10 +217,10 @@ Für `search_messages` und `count_messages` kann `query.direction`, für
 `get_message_statistics` der Parameter `direction` gesetzt werden:
 `incoming` filtert `WasReceivedFromRelayServer eq false`, `outgoing` filtert
 `WasReceivedFromRelayServer eq true`. Ohne Angabe werden beide Richtungen
-berücksichtigt. Diese bestehende Zuordnung widerspricht der Beschreibung
-der Metadaten eines getesteten Portals. Sie wurde nicht geändert und muss
-anhand bekannter Nachrichten des eigenen Portals überprüft werden; bis dahin
-Richtungsergebnisse nicht als gesichert ausgeben.
+berücksichtigt. Diese Zuordnung gilt auch beim Gruppieren und wurde vom
+Anwender bestätigt; eine gegenteilige Feldbeschreibung in den API-Metadaten
+ist falsch. `get_message_tracking_metadata` lässt die Originalbeschreibung
+unverändert und ergänzt für das Feld einen entsprechenden Interpretationshinweis.
 
 Für exakt angrenzende Vergleiche akzeptieren `get_message_statistics`,
 `get_blocking_reasons`, `get_mime_type_statistics`, `get_recalled_messages`
@@ -714,6 +714,9 @@ Set-Location C:\nsp-mcp
 v0.1.9 wurde mit Mocktests sowie zwei benachbarten 14-Tage-Zeiträumen,
 MIME-Statusaggregation und zwei fortgesetzten Sandbox-Seiten an einem
 Live-Portal geprüft. Ein vollständiger Live-Scan wurde nicht durchgeführt.
+v0.1.10 wurde mit Mocktests sowie einem Live-Metadatenabruf und
+richtungsgefilterten Statistikabfragen geprüft. Die fachliche Zuordnung
+wurde vom Anwender bestätigt, nicht durch diese Abfragen unabhängig belegt.
 Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
 Netzwerk-/Berechtigungseinstellungen können das Verhalten beeinflussen.

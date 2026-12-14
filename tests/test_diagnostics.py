@@ -1257,12 +1257,51 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f"WasReceivedFromRelayServer eq {value}", expression)
                 self.assertIn("Status eq 'Success'", expression)
                 self.assertEqual(result.structured_content["filters"]["direction"], direction)
+                self.assertIn(self.server.MESSAGE_DIRECTION_HINT, result.structured_content["interpretation_hints"])
             result = await client.call_tool("get_message_statistics", {"group_by": ["Status"]})
             self.assertNotIn("WasReceivedFromRelayServer", requests[-1].url.params["$apply"])
             self.assertNotIn("direction", result.structured_content["filters"])
+            result = await client.call_tool("get_message_statistics", {
+                "group_by": ["WasReceivedFromRelayServer", "TlsProtocol"]})
+            hints = result.structured_content["interpretation_hints"]
+            self.assertIn(self.server.MESSAGE_DIRECTION_HINT, hints)
+            self.assertTrue(any("outgoing delivery hop" in hint for hint in hints))
             with self.assertRaises(ToolError):
                 await client.call_tool("get_message_statistics", {
                     "group_by": ["Status"], "direction": "invalid"})
+
+    async def test_tracking_metadata_preserves_description_and_corrects_direction(self):
+        def describe(name):
+            return {
+                "name": name,
+                "type": "MessageTrackSummary" if name != "OtherType" else "OtherType",
+                "properties": [
+                    {"name": "WasReceivedFromRelayServer", "type": "Boolean",
+                     "description": "Original metadata description"},
+                    {"name": "Status", "type": "String"},
+                ],
+                "navigation_properties": [],
+            }
+
+        with patch.object(self.server, "metadata_index", AsyncMock(return_value=SimpleNamespace(describe=describe))):
+            async with Client(self.server.mcp) as client:
+                for field in (None, "WasReceivedFromRelayServer"):
+                    params = {"entity_set": "MessageTrackSummaries"}
+                    if field:
+                        params["field"] = field
+                    result = (await client.call_tool("get_message_tracking_metadata", params)).structured_content
+                    prop = next(p for p in result["properties"] if p["name"] == "WasReceivedFromRelayServer")
+                    self.assertEqual(prop["description"], "Original metadata description")
+                    self.assertEqual(prop["interpretation_hint"], self.server.MESSAGE_DIRECTION_HINT)
+                result = (await client.call_tool("get_message_tracking_metadata", {
+                    "entity_set": "MessageTrackSummary", "field": "WasReceivedFromRelayServer"})).structured_content
+                self.assertEqual(result["properties"][0]["interpretation_hint"], self.server.MESSAGE_DIRECTION_HINT)
+                result = (await client.call_tool("get_message_tracking_metadata", {
+                    "entity_set": "MessageTrackSummaries", "field": "Status"})).structured_content
+                self.assertNotIn("interpretation_hint", result["properties"][0])
+                result = (await client.call_tool("get_message_tracking_metadata", {
+                    "entity_set": "OtherType", "field": "WasReceivedFromRelayServer"})).structured_content
+                self.assertNotIn("interpretation_hint", result["properties"][0])
 
     async def test_success_concurrency_and_privacy(self):
         async def handler(request):
