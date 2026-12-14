@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.8", "event": event}
+              "schema_version": 2, "server_version": "v0.1.9", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -684,6 +684,20 @@ def tool(fn: Any) -> Any:
 
 def utc_iso(value: datetime) -> str:
     return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def reporting_period(hours_back: int, end_utc: str | None) -> tuple[datetime, datetime]:
+    if end_utc is None:
+        end = datetime.now(timezone.utc)
+    else:
+        try:
+            end = datetime.fromisoformat(end_utc.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("end_utc must be an ISO 8601 timestamp with timezone") from exc
+        if end.tzinfo is None or end.utcoffset() is None:
+            raise ValueError("end_utc must include a timezone")
+        end = end.astimezone(timezone.utc)
+    return end - timedelta(hours=hours_back), end
 
 
 def odata_string(value: str) -> str:
@@ -1189,7 +1203,8 @@ class SearchMessagesInput(BaseModel):
     rule_name: str | None = None
     status: DeliveryStatus | None = None
     direction: MessageDirection | None = Field(
-        default=None, description="incoming: WasReceivedFromRelayServer eq false; outgoing: eq true.")
+        default=None, description="Current mapping: incoming uses WasReceivedFromRelayServer eq false; "
+                                  "outgoing uses true. Portal metadata may contradict it; verify locally.")
     hours_back: int = Field(default=24, description="1-2160 (90 days); values outside are clamped.")
     top: int = Field(default=50, description="1-500; values outside are clamped.")
     skip: int = Field(default=0, description="0-1000000; values outside are clamped.")
@@ -1263,8 +1278,8 @@ def server_capabilities() -> dict[str, Any]:
                            "follow next_skip and report that changing data can shift pages.",
             "max_top": 500,
             "status_filter": "String literals work: Status eq 'PermanentlyBlocked', Status in ('A','B').",
-            "message_direction": "Incoming: WasReceivedFromRelayServer eq false; "
-                                 "outgoing: WasReceivedFromRelayServer eq true.",
+            "message_direction": "Current mapping: incoming uses WasReceivedFromRelayServer eq false; "
+                                 "outgoing uses true. Portal metadata may contradict it; verify locally.",
             "address_contains_min_length": 3,
             "operations_queries_disabled": True,
             "operations_direct_queries": "Disabled: portal ignores filters/top and returns global data. "
@@ -1327,7 +1342,8 @@ async def search_messages(query: SearchMessagesInput) -> dict[str, Any]:
     questions about why a message was blocked need no further detail calls.
     For the last 30 rejected mails use status=PermanentlyBlocked, top=30.
     rule_name means the configured rule name, not a filter or action name.
-    direction incoming means WasReceivedFromRelayServer=false, outgoing means true.
+    direction incoming currently filters WasReceivedFromRelayServer=false, outgoing true.
+    Portal metadata may contradict this mapping; verify it against known messages.
     """
     top = min(query.top, SETTINGS.max_results)
 
@@ -1349,10 +1365,12 @@ async def search_messages(query: SearchMessagesInput) -> dict[str, Any]:
 
 @tool
 async def get_recalled_messages(hours_back: int = 720, top: int = 100,
-                               skip: int = 0) -> dict[str, Any]:
+                               skip: int = 0, end_utc: str | None = None) -> dict[str, Any]:
     """List recalled messages directly, without probing Recalls or guessing field names.
 
     Uses MessageTrackSummaries.WasRecalled and Sent, newest messages first.
+    end_utc optionally fixes the exclusive period end in ISO 8601 with timezone;
+    reuse the returned period_start_utc as end_utc for a preceding period.
     The period refers to message Sent, NOT to the time a recall was triggered.
     Returns summary fields for a table; use get_message_details only if needed.
     Follow next_skip while has_more=true to retrieve additional pages.
@@ -1365,12 +1383,12 @@ async def get_recalled_messages(hours_back: int = 720, top: int = 100,
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     top = check_range("top", top, 1, min(200, SETTINGS.max_results))
     skip = max(skip, 0)
-    end = datetime.now(timezone.utc)
-    start = utc_iso(end - timedelta(hours=hours_back))
+    start_time, end = reporting_period(hours_back, end_utc)
+    start = utc_iso(start_time)
     end_value = utc_iso(end)
     data = await CLIENT.request("GET", SUMMARIES, params={
         "$select": f"{SUMMARY_SELECT},WasRecalled",
-        "$filter": f"WasRecalled eq true and Sent ge {start} and Sent le {end_value}",
+        "$filter": f"WasRecalled eq true and Sent ge {start} and Sent lt {end_value}",
         "$orderby": "Sent desc,Id desc", "$top": top + 1, "$skip": skip,
     })
     if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
@@ -1618,7 +1636,8 @@ def sandbox_detection(parsed: Any) -> dict[str, Any]:
 
 @tool
 async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
-                              skip: int = 0, only_detections: bool = False) -> dict[str, Any]:
+                              skip: int = 0, only_detections: bool = False,
+                              end_utc: str | None = None) -> dict[str, Any]:
     """List actual SandboxAnalysis evidence and message summaries for a period.
 
     Use for sandbox rejections/detections, NOT malwareScan action searches.
@@ -1627,6 +1646,7 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
     return confirmed detections plus unparseable evidence. An empty page can
     still have has_more=true: follow next_skip until it is null.
     hours_back accepts up to 8760 (365 days).
+    end_utc optionally fixes the exclusive period end for comparisons and paging.
     Period is MessageOperations.Created (check time), not message Sent.
     Compact output: only required message fields, parsed operation JSON once,
     including attachment file names, sender, first recipient and tracking link.
@@ -1639,10 +1659,9 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     top = check_range("top", top, 1, min(200, SETTINGS.max_results))
     skip = max(skip, 0)
-    end = datetime.now(timezone.utc)
-    start = end - timedelta(hours=hours_back)
+    start, end = reporting_period(hours_back, end_utc)
     flt = (f"Operation/Type eq 'SandboxAnalysis' and Created ge {utc_iso(start)} "
-           f"and Created le {utc_iso(end)}")
+           f"and Created lt {utc_iso(end)}")
     data = await CLIENT.request("GET", f"{TRACKING}/MessageOperations", params={
         "$filter": flt,
         "$expand": "Operation,MessageTrackSummary($select=Id,Sender,HeaderFrom,FirstRecipient,"
@@ -1664,9 +1683,24 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
             raise NspError("Sandbox analysis response has an invalid Created timestamp") from exc
         if (created.tzinfo is None
                 or created < start.replace(microsecond=start.microsecond // 1000 * 1000)
-                or created > end.replace(microsecond=end.microsecond // 1000 * 1000)):
+                or created >= end.replace(microsecond=end.microsecond // 1000 * 1000)):
             raise NspError("MessageOperations ignored the sandbox time filter")
-    result = operation_page(data["value"], top, skip, {
+    rows = data["value"]
+    scan_positions = []
+    if only_detections:
+        selected = []
+        for index, row in enumerate(rows[:top]):
+            raw = row["Operation"].get("Data")
+            try:
+                parsed = json.loads(raw) if isinstance(raw, str) else None
+            except json.JSONDecodeError:
+                parsed = None
+            if not isinstance(parsed, dict) or sandbox_detection(parsed)["confirmed"]:
+                selected.append(row)
+                scan_positions.append(index)
+    else:
+        selected = rows
+    result = operation_page(selected, top, skip, {
         "period_start_utc": utc_iso(start), "period_end_utc": utc_iso(end),
         "period_basis": "operation_created", "hours_back": hours_back,
         "only_detections": only_detections,
@@ -1681,12 +1715,14 @@ async def get_sandbox_analyses(hours_back: int = 24, top: int = 25,
     }, compact=True)
     for row in result["value"]:
         row["sandbox_detection"] = sandbox_detection(row.get("parsed_data"))
-    result = bounded_evidence_page(result, data["value"], skip, "operation")
+    result = bounded_evidence_page(result, selected, skip, "operation")
     if only_detections:
-        result["scanned_operations_on_page"] = result["row_count"]
-        result["value"] = [row for row in result["value"]
-                           if row["sandbox_detection"]["confirmed"] or row["parse_error"]]
-        result["row_count"] = len(result["value"])
+        scanned = (scan_positions[result["row_count"]]
+                   if result["row_count"] < len(scan_positions) else min(top, len(rows)))
+        result["scanned_operations_on_page"] = scanned
+        result["has_more"] = scanned < len(rows)
+        result["truncated"] = result["has_more"]
+        result["next_skip"] = skip + scanned if result["has_more"] else None
     result["confirmed_detections_on_page"] = sum(
         1 for row in result["value"] if row["sandbox_detection"]["confirmed"])
     return result
@@ -1870,8 +1906,10 @@ async def query_message_tracking(
     a complex property, not an expandable relationship. MessageTrackSummaries
     (not MessageTracks) has WasRecalled and Sent. Always add a Sent range filter
     on MessageTrackSummaries; unbounded address filters scan all history (slow).
-    On MessageTrackSummaries, incoming means WasReceivedFromRelayServer eq false;
-    outgoing means WasReceivedFromRelayServer eq true.
+    For counts by message date group MessageTrackSummaries by WasRecalled using
+    get_message_statistics; it counts tracking rows, not recall events.
+    On MessageTrackSummaries, the current mapping is incoming=false and outgoing=true.
+    Portal metadata may contradict this mapping; verify it against known messages.
     For Actions/Attachments use MessageTrackId or metadata-confirmed parent
     navigation paths, not guessed top-level Sent or Action fields.
     select/order_by allow metadata-confirmed paths such as MessageTrackSummary/Sent.
@@ -1927,7 +1965,8 @@ async def query_message_tracking(
         if apply_page:
             return await paged_apply_result(path, entity_set, apply, order_by, top, skip,
                                             select, expand)
-        rows = await CLIENT.apply(path, apply, retry_read_timeout=entity_set != "MessageOperations")
+        rows = await CLIENT.apply(path, apply, retry_limit=0 if entity_set == "Recalls" else None,
+                                  retry_read_timeout=entity_set != "MessageOperations")
         ignored = [name for name, value in (("select", select), ("order_by", order_by),
                                             ("expand", expand), ("skip", skip)) if value]
         return bounded_apply_result({"entity_set": entity_set, "apply": apply,
@@ -1966,7 +2005,8 @@ async def paged_apply_result(path: str, entity_set: str, apply: str, order_by: s
     offset = max(skip, 0)
     data = await CLIENT.request("GET", path, params={
         "$apply": apply, "$orderby": order_by, "$top": page_size + 1, "$skip": offset,
-    }, retry_read_timeout=entity_set != "MessageOperations")
+    }, retry_limit=0 if entity_set == "Recalls" else None,
+        retry_read_timeout=entity_set != "MessageOperations")
     if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
             or not all(isinstance(row, dict) for row in data["value"])):
         raise NspError("Aggregation page response contained no valid value collection")
@@ -2097,6 +2137,8 @@ async def get_mime_type_statistics(
     max_messages: int = 5000,
     concurrency: int = 10,
     max_attachments: int = 100000,
+    end_utc: str | None = None,
+    include_status: bool = False,
 ) -> dict[str, Any]:
     """Count attachment MIME types across Message Tracking for a time period.
 
@@ -2106,17 +2148,21 @@ async def get_mime_type_statistics(
     parent message's Sent date (one request per page instead of one per
     message). Falls back to per-message lookups if the server rejects the
     navigation filter; max_messages and concurrency apply to that fallback.
+    end_utc fixes the exclusive period end for comparisons. With
+    include_status=true, group attachment counts by the parent message status;
+    this is not an individual attachment verdict.
     """
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     max_messages = check_range("max_messages", max_messages, 1, 20000)
     concurrency = check_range("concurrency", concurrency, 1, 25)
     max_attachments = check_range("max_attachments", max_attachments, 1, 500000)
 
-    since_value = utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours_back))
-    period_filter = f"Sent ge {since_value}"
+    start, end = reporting_period(hours_back, end_utc)
+    since_value, end_value = utc_iso(start), utc_iso(end)
+    period_filter = f"Sent ge {since_value} and Sent lt {end_value}"
     limitations: list[dict[str, Any]] = []
 
-    nav_filter = f"MessageTrackSummary/{period_filter}"
+    nav_filter = f"MessageTrackSummary/Sent ge {since_value} and MessageTrackSummary/Sent lt {end_value}"
     (messages_in_period, count_error), (agg_rows, agg_error), (distinct_rows, _) = await asyncio.gather(
         safe(CLIENT.count(SUMMARIES, period_filter)),
         safe(grouped(f"{TRACKING}/Attachments", ["MimeType"], nav_filter, [
@@ -2137,11 +2183,38 @@ async def get_mime_type_statistics(
             "total_size_bytes": r.get("total_size_bytes"),
         } for r in agg_rows), key=lambda item: (-item["attachment_count"], item["mime_type"]))
         distinct = distinct_rows[0].get("m") if distinct_rows else None
+        if include_status:
+            status_rows, status_error = await safe(grouped(
+                f"{TRACKING}/Attachments", ["MimeType", "MessageTrackSummary/Status"], nav_filter,
+                ["$count as n"]))
+            if status_error:
+                limitations.append({"check": "mime_message_status", "reason": status_error})
+            else:
+                counts: dict[str, list[dict[str, Any]]] = {}
+                for item in status_rows:
+                    summary = item.get("MessageTrackSummary")
+                    if not isinstance(summary, dict) or "Status" not in summary:
+                        raise NspError("MIME status aggregation returned an invalid parent status")
+                    counts.setdefault(key_of(item.get("MimeType")), []).append({
+                        "message_status": summary["Status"], "attachment_count": item.get("n"),
+                    })
+                for row in rows:
+                    row["message_status_counts"] = counts.get(row["mime_type"], [])
+                    status_counts = [item["attachment_count"] for item in row["message_status_counts"]]
+                    if (not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                                for value in status_counts)
+                            or sum(status_counts) != row["attachment_count"]):
+                        status_error = "MIME totals and message-status groups disagree."
+                if counts.keys() - {row["mime_type"] for row in rows}:
+                    status_error = "MIME totals and message-status groups disagree."
+                if status_error:
+                    limitations.append({"check": "mime_message_status", "reason": status_error})
         return {
-            "status": "complete",
+            "status": "incomplete" if include_status and status_error else "complete",
             "method": "apply_groupby",
             "hours_back": hours_back,
             "period_start_utc": since_value,
+            "period_end_utc": end_value,
             "messages_scanned": messages_in_period,
             "messages_with_attachments": distinct,
             "total_attachments": sum(r["attachment_count"] for r in rows),
@@ -2149,6 +2222,8 @@ async def get_mime_type_statistics(
             "results": rows,
             "message_limit_reached": False,
             "limitations": limitations,
+            **({"status_basis": "Parent message tracking status, not an individual attachment verdict."}
+               if include_status else {}),
         }
     limitations.append({"check": "apply_groupby", "reason": agg_error})
 
@@ -2156,7 +2231,7 @@ async def get_mime_type_statistics(
         safe(CLIENT.count(SUMMARIES, period_filter)),
         CLIENT.scan(
             f"{TRACKING}/Attachments",
-            base_filter=f"MessageTrackSummary/{period_filter}",
+            base_filter=nav_filter,
             select="Id,MimeType,Size,MessageTrackId",
             max_items=max_attachments,
         ),
@@ -2197,6 +2272,10 @@ async def get_mime_type_statistics(
         complete = scan.complete
 
     rows, messages_with_attachments = aggregate_attachments(attachments)
+    if include_status:
+        limitations.append({"check": "mime_message_status",
+                            "reason": "Status breakdown requires supported parent-status aggregation."})
+        complete = False
     if limit_reached:
         limitations.append({"check": "limit", "reason": "Result limit reached; statistics are partial."})
 
@@ -2205,6 +2284,7 @@ async def get_mime_type_statistics(
         "method": method,
         "hours_back": hours_back,
         "period_start_utc": since_value,
+        "period_end_utc": end_value,
         "messages_scanned": messages_scanned,
         "messages_with_attachments": messages_with_attachments,
         "total_attachments": len(attachments),
@@ -2246,12 +2326,15 @@ def parse_time(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-async def blocking_reasons(since_value: str, top: int, only_blocked: bool = True) -> dict[str, Any]:
+async def blocking_reasons(since_value: str, top: int, only_blocked: bool = True,
+                           end_value: str | None = None) -> dict[str, Any]:
     """Which filters scored and which actions rejected/dropped messages since a point in time.
 
     Filters/Actions.Time is a Duration, so the period is applied through the
     MessageTrackSummary navigation. No per-message lookups are needed."""
     scope = f"MessageTrackSummary/Sent ge {since_value}"
+    if end_value is not None:
+        scope += f" and MessageTrackSummary/Sent lt {end_value}"
     if only_blocked:
         scope += " and MessageTrackSummary/Status eq 'PermanentlyBlocked'"
     filter_rows, action_rows = await asyncio.gather(
@@ -2896,6 +2979,7 @@ async def get_message_statistics(
     rule_name: str | None = None,
     top: int = 50,
     direction: MessageDirection | None = None,
+    end_utc: str | None = None,
 ) -> dict[str, Any]:
     """Exact message counts and total size grouped by one or more fields, computed
     server-side in a single request (independent of mail volume).
@@ -2904,15 +2988,19 @@ async def get_message_statistics(
     status="PermanentlyBlocked" for the top blocked senders; ["TlsProtocol"]
     for transport security; ["Scl"] for the spam score distribution.
     direction incoming filters WasReceivedFromRelayServer eq false; outgoing eq true.
-    When grouping by WasReceivedFromRelayServer, false is incoming and true is outgoing.
+    Portal metadata may contradict this direction mapping; verify it against known messages.
+    end_utc fixes the exclusive period end for adjacent comparison periods.
+    TlsProtocol describes the SMTP connection receiving the message, not
+    the outbound SMTP hop to the external recipient.
     """
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     top = check_range("top", top, 1, 500)
     if not group_by:
         raise ValueError("group_by needs at least one field")
     fields = list(dict.fromkeys(group_by))
-    since_value = utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours_back))
-    filters = [f"Sent ge {since_value}"]
+    start, end = reporting_period(hours_back, end_utc)
+    since_value, end_value = utc_iso(start), utc_iso(end)
+    filters = [f"Sent ge {since_value}", f"Sent lt {end_value}"]
     if status:
         filters.append(f"Status eq {odata_string(status)}")
     if rule_name:
@@ -2925,6 +3013,7 @@ async def get_message_statistics(
     total = sum(int(r.get("n") or 0) for r in rows)
     return {
         "period_start_utc": since_value,
+        "period_end_utc": end_value,
         "filters": {"status": status, "rule_name": rule_name,
                     **({"direction": direction} if direction is not None else {})},
         "group_by": fields,
@@ -2935,21 +3024,30 @@ async def get_message_statistics(
                     **({"total_size_bytes": r["total_size_bytes"]} if "total_size_bytes" in r else {})}
                    for r in rows[:top]],
         "truncated": len(rows) > top,
+        **({"interpretation_hints": (
+            (["TlsProtocol describes the connection receiving the message, not the outgoing delivery hop."]
+             if "TlsProtocol" in fields else []) +
+            (["The direction mapping may contradict portal metadata; verify it against known messages."]
+             if direction or "WasReceivedFromRelayServer" in fields else [])
+        )} if "TlsProtocol" in fields or direction or "WasReceivedFromRelayServer" in fields else {}),
     }
 
 
 @tool
-async def get_blocking_reasons(hours_back: int = 24, only_blocked: bool = True, top: int = 15) -> dict[str, Any]:
+async def get_blocking_reasons(hours_back: int = 24, only_blocked: bool = True, top: int = 15,
+                               end_utc: str | None = None) -> dict[str, Any]:
     """Top filters (hits and summed SCL) and non-Pass action decisions for a period,
     aggregated server-side. only_blocked=true limits to permanently blocked messages.
     malwareScan is antivirus, NOT sandbox evidence. Sandbox findings require
     SandboxAnalysis operation data; action counts do not identify infected files.
+    end_utc fixes the exclusive period end for adjacent comparison periods.
     """
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     top = check_range("top", top, 1, 100)
-    since_value = utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours_back))
-    result = await blocking_reasons(since_value, top, only_blocked)
-    return {"period_start_utc": since_value, "only_blocked": only_blocked, **result}
+    start, end = reporting_period(hours_back, end_utc)
+    since_value, end_value = utc_iso(start), utc_iso(end)
+    result = await blocking_reasons(since_value, top, only_blocked, end_value)
+    return {"period_start_utc": since_value, "period_end_utc": end_value, "only_blocked": only_blocked, **result}
 
 
 TRAFFIC_METRICS = (

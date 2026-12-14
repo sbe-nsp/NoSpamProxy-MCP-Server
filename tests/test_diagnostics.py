@@ -319,7 +319,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         def handler(request):
             self.assertIn("Operation/Type eq 'SandboxAnalysis'", request.url.params["$filter"])
             self.assertIn("Created ge", request.url.params["$filter"])
-            self.assertIn("Created le", request.url.params["$filter"])
+            self.assertIn("Created lt", request.url.params["$filter"])
             self.assertEqual(request.url.params["$expand"],
                              "Operation,MessageTrackSummary($select=Id,Sender,HeaderFrom,"
                              "FirstRecipient,RecipientCount,Sent,Status,DetailsWereDeleted)")
@@ -468,7 +468,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["value"][0]["parse_error"], "operation_data_invalid_json")
         self.assertEqual(result["confirmed_detections_on_page"], 0)
 
-    async def test_sandbox_detection_continuation_respects_response_size(self):
+    async def test_sandbox_detection_scans_unmatched_before_response_budget(self):
         rows = [{"Id": i, "MessageTrackId": i, "Created": "2026-11-05T12:00:00Z",
                  "Operation": {"Type": "SandboxAnalysis", "Data": json.dumps({
                      "sandboxAnalysisStatus": "NoMalwareFound", "data": "x" * 14000})}}
@@ -480,11 +480,30 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             async with Client(self.server.mcp) as client:
                 data = (await client.call_tool("get_sandbox_analyses",
                         {"hours_back": 48, "top": 3, "only_detections": True})).structured_content
+        self.assertFalse(data["response_size_limited"])
+        self.assertFalse(data["has_more"])
+        self.assertEqual(data["value"], [])
+        self.assertEqual(data["scanned_operations_on_page"], 3)
+        self.assertIsNone(data["next_skip"])
+
+    async def test_sandbox_detection_continuation_respects_response_size(self):
+        rows = [{"Id": i, "MessageTrackId": i, "Created": "2026-11-05T12:00:00Z",
+                 "Operation": {"Type": "SandboxAnalysis", "Data": json.dumps({
+                     "sandboxAnalysisStatus": "PermanentlyRejected" if i != 3 else "NoMalwareFound",
+                     "data": "x" * 20000})}}
+                for i in (3, 2, 1)]
+        await self.transport(lambda request: httpx.Response(200, json={"value": rows}))
+        fixed_now = self.server.datetime.fromisoformat("2026-11-06T12:00:00+00:00")
+        with patch.object(self.server, "datetime", wraps=self.server.datetime) as clock:
+            clock.now.return_value = fixed_now
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("get_sandbox_analyses",
+                        {"hours_back": 48, "top": 3, "only_detections": True})).structured_content
         self.assertTrue(data["response_size_limited"])
         self.assertTrue(data["has_more"])
-        self.assertEqual(data["value"], [])
-        self.assertGreater(data["scanned_operations_on_page"], 0)
-        self.assertEqual(data["next_skip"], data["scanned_operations_on_page"])
+        self.assertEqual([row["Id"] for row in data["value"]], [2])
+        self.assertEqual(data["scanned_operations_on_page"], 2)
+        self.assertEqual(data["next_skip"], 2)
 
     async def test_apply_folds_filter_and_bounds_response(self):
         seen = []
@@ -849,7 +868,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.url.params["$top"], "3")
         self.assertEqual(request.url.params["$skip"], "4")
         self.assertIn("WasRecalled eq true and Sent ge", request.url.params["$filter"])
-        self.assertIn(" and Sent le ", request.url.params["$filter"])
+        self.assertIn(" and Sent lt ", request.url.params["$filter"])
         self.assertEqual(request.url.params["$orderby"], "Sent desc,Id desc")
         self.assertNotIn("MessageTrackSummary", request.url.params.get("$expand", ""))
 
@@ -1030,6 +1049,105 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(data["error_code"], "transport_error")
                     self.assertIn("get_sandbox_analyses", data["hint"])
         self.assertEqual(len(requests), 2)
+
+    async def test_recall_aggregation_http_500_is_not_retried(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(500, json={"error": "Unsupported aggregation"})
+        await self.transport(handler)
+        with patch.object(self.server, "field_problems", AsyncMock(return_value=None)):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("query_message_tracking", {
+                    "entity_set": "Recalls",
+                    "apply": "groupby((Id),aggregate($count as n))",
+                })).structured_content
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["http_status"], 500)
+        self.assertEqual(len(requests), 1)
+
+    async def test_adjacent_reporting_windows_use_exclusive_end(self):
+        grouped = AsyncMock(return_value=[])
+        with patch.object(self.server, "grouped", grouped):
+            async with Client(self.server.mcp) as client:
+                current = (await client.call_tool("get_message_statistics", {
+                    "group_by": ["Status"], "hours_back": 336,
+                    "end_utc": "2026-12-14T12:00:00+01:00",
+                })).structured_content
+                previous = (await client.call_tool("get_message_statistics", {
+                    "group_by": ["Status"], "hours_back": 336,
+                    "end_utc": current["period_start_utc"],
+                })).structured_content
+                invalid = (await client.call_tool("get_message_statistics", {
+                    "group_by": ["Status"], "end_utc": "2026-12-14T12:00:00",
+                })).structured_content
+        self.assertEqual(current["period_start_utc"], "2026-11-30T11:00:00.000Z")
+        self.assertEqual(current["period_end_utc"], "2026-12-14T11:00:00.000Z")
+        self.assertEqual(previous["period_end_utc"], current["period_start_utc"])
+        self.assertEqual(previous["period_start_utc"], "2026-11-16T11:00:00.000Z")
+        self.assertIn("Sent lt 2026-12-14T11:00:00.000Z", grouped.call_args_list[0].args[2])
+        self.assertEqual(invalid["status"], "error")
+
+    async def test_mime_status_breakdown_counts_attachments_per_parent_status(self):
+        async def group(path, fields, *args):
+            if len(fields) == 1:
+                return [{"MimeType": "application/pdf", "n": 3}]
+            return [
+                {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "Success"}, "n": 2},
+                {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "PermanentlyBlocked"}, "n": 1},
+            ]
+        with patch.object(self.server, "grouped", side_effect=group), \
+             patch.object(self.server.CLIENT, "count", AsyncMock(return_value=2)), \
+             patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[{"m": 2}])):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("get_mime_type_statistics", {
+                    "hours_back": 336, "end_utc": "2026-12-14T11:00:00Z", "include_status": True,
+                })).structured_content
+        self.assertEqual(data["status"], "complete")
+        self.assertEqual(data["results"][0]["attachment_count"], 3)
+        self.assertEqual(data["results"][0]["message_status_counts"], [
+            {"message_status": "Success", "attachment_count": 2},
+            {"message_status": "PermanentlyBlocked", "attachment_count": 1},
+        ])
+        self.assertIn("not an individual attachment verdict", data["status_basis"])
+
+    async def test_mime_status_unavailable_or_inconsistent_is_incomplete(self):
+        for status_rows in (None, [
+            {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "Success"}, "n": 2},
+            {"MimeType": "image/png", "MessageTrackSummary": {"Status": "Success"}, "n": 1},
+        ]):
+            async def group(path, fields, *args):
+                if len(fields) == 1:
+                    return [{"MimeType": "application/pdf", "n": 2}]
+                if status_rows is None:
+                    raise self.server.NspError("Status grouping unavailable")
+                return status_rows
+            with self.subTest(status_rows=status_rows), \
+                 patch.object(self.server, "grouped", side_effect=group), \
+                 patch.object(self.server.CLIENT, "count", AsyncMock(return_value=2)), \
+                 patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[{"m": 2}])):
+                async with Client(self.server.mcp) as client:
+                    data = (await client.call_tool("get_mime_type_statistics", {
+                        "include_status": True,
+                    })).structured_content
+            self.assertEqual(data["status"], "incomplete")
+            self.assertIn("mime_message_status", [item["check"] for item in data["limitations"]])
+
+    async def test_mime_scan_fallback_uses_qualified_exclusive_bounds(self):
+        scan = AsyncMock(return_value=self.server.ScanResult(items=[]))
+        with patch.object(self.server, "grouped", AsyncMock(side_effect=self.server.NspError("unsupported"))), \
+             patch.object(self.server.CLIENT, "count", AsyncMock(return_value=0)), \
+             patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[])), \
+             patch.object(self.server.CLIENT, "scan", scan):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("get_mime_type_statistics", {
+                    "hours_back": 24, "end_utc": "2026-12-14T11:00:00Z", "include_status": True,
+                })).structured_content
+        self.assertEqual(data["status"], "incomplete")
+        self.assertIn("mime_message_status", [item["check"] for item in data["limitations"]])
+        self.assertEqual(scan.call_args.kwargs["base_filter"],
+                         "MessageTrackSummary/Sent ge 2026-12-13T11:00:00.000Z and "
+                         "MessageTrackSummary/Sent lt 2026-12-14T11:00:00.000Z")
 
     async def test_url_query_hints_and_414_guidance(self):
         await self.transport(lambda request: httpx.Response(200, json={"value": []}))

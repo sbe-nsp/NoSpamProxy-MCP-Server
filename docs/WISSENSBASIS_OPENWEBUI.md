@@ -1,6 +1,6 @@
 # NoSpamProxy MCP – Wissensbasis für OpenWebUI
 
-**Dokumentversion:** 7 · **Stand:** 2026-12-14 13:37 UTC · **Servercode:** v0.1.8
+**Dokumentversion:** 8 · **Stand:** 2026-12-14 14:01 UTC · **Servercode:** v0.1.9
 
 **Quelle:** Repository-Code und Projektdokumentation. Für dieses Dokument
 wurden keine Live-Metadaten oder Produktionsdatensätze abgerufen.
@@ -60,7 +60,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 - Die API-Pfade im Servercode sind `/api/message-tracking` und `/odata/v4`.
   Die tatsächliche Basis-URL kommt aus `NSP_BASE_URL`; sie ist nicht in
   dieser Wissensbasis festgelegt.
-- Die Versionskennung `v0.1.8` bezeichnet den MCP-Server. Eine vom
+- Die Versionskennung `v0.1.9` bezeichnet den MCP-Server. Eine vom
   `ApiVersion`-Singleton gelieferte NoSpamProxy-Version wurde hier nicht
   ermittelt.
 - Bereits aus aktuellen Toolbeschreibungen oder erfolgreichen Antworten
@@ -99,12 +99,48 @@ Kandidatenmittelwert belegt keine exakten SMTP-Annahmezeiten. Unvollständige
 Abfragen, Ausschlüsse und die zeitlichen Grenzen in der Werkzeugantwort
 bei der Darstellung immer nennen.
 
-Nachrichtenrichtung: `WasReceivedFromRelayServer eq false` bedeutet eingehend,
-`WasReceivedFromRelayServer eq true` ausgehend. Für `search_messages` und
-`count_messages` `query.direction` auf `incoming` bzw. `outgoing` setzen,
-für `get_message_statistics` den Parameter `direction`. Ohne Richtungsfilter
-werden beide Richtungen berücksichtigt; die Zuordnung gilt auch beim Gruppieren
-nach `WasReceivedFromRelayServer` und bei eigenen Tracking-Abfragen.
+Nachrichtenrichtung: Der Server ordnet `WasReceivedFromRelayServer eq false`
+der Richtung `incoming` und `true` der Richtung `outgoing` zu. Die Metadaten
+eines getesteten Portals beschreiben das Gegenteil. Diese Zuordnung anhand
+bekannter Nachrichten im eigenen Portal überprüfen und unbestätigte
+Richtungsergebnisse nicht als gesichert ausgeben. Ohne Richtungsfilter
+werden beide Richtungen berücksichtigt.
+
+## Vergleichsreport über 14 Tage
+
+- Für `get_message_statistics`, `get_blocking_reasons`,
+  `get_mime_type_statistics`, `get_recalled_messages` und
+  `get_sandbox_analyses` `hours_back=336` und einen festen ISO-8601-Zeitpunkt
+  mit Zeitzone als `end_utc` setzen. Das zurückgegebene `period_start_utc`
+  als `end_utc` der Vorperiode verwenden. Start ist inklusive, Ende
+  exklusive. Beim Paging die Zeitgrenzen beibehalten; eine Seite ist kein
+  vollständiger Scan, solange `has_more=true`. Die Sandbox verwendet
+  `MessageOperations.Created`, die anderen genannten Tools die
+  Nachrichtenzeit `Sent`; Ergebnisse zählen daher nicht dieselben Ereignisse.
+- Für Volumen, Status und `WasRecalled` die Summary-Gruppierung von
+  `get_message_statistics` bevorzugen und `truncated` beachten.
+  `WasRecalled` zählt Tracking-Zeilen nach Nachrichtenzeit, nicht
+  Recall-Ereignisse; eine fehlgeschlagene `Recalls`-Aggregation nicht
+  wiederholt unverändert aufrufen.
+- `get_mime_type_statistics(include_status=true)` liefert Anhänge je
+  MIME-Typ und Status der übergeordneten Nachricht, keine individuellen
+  Anhangsurteile. Für Top 10 nach `attachment_count` sortieren und
+  `status`/`limitations` prüfen.
+- Sandbox-Funde seitenweise mit `get_sandbox_analyses(only_detections=true)`
+  prüfen. Ein `MalwareScan` ist nicht automatisch ein Sandbox-Fund. Treffer
+  von Filtern oder Aktionen sind nicht automatisch eindeutige blockierte
+  Nachrichten oder der eindeutige Grund der Ablehnung.
+- URL-Klassifikation nicht als blockierten Klick ausgeben. Fehlende
+  Detaildaten, nicht unterstützte Abfragen und unbekannte Werte ausdrücklich
+  nennen statt Null oder einen Trend zu erfinden.
+- Für TLS-Verteilungen nach `WasReceivedFromRelayServer` und `TlsProtocol`
+  gruppieren. Die Richtung zuvor unabhängig verifizieren. `TlsProtocol`
+  beschreibt die empfangende Verbindung, nicht zwingend den ausgehenden
+  Zustell-Hop. Prozentwerte je Richtung auf deren bekannte Grundgesamtheit
+  beziehen und unbekannte Werte getrennt ausweisen.
+- „Outbreak Detection“ im Report als „32 Guards Engine“ bezeichnen.
+  Darstellung und Befund nicht verwechseln: `WasRecalled` belegt für sich
+  genommen weder die Anzahl der Recall-Ereignisse noch deren Ursache.
 
 ## Tracking-Datenbereiche
 
@@ -334,7 +370,7 @@ hinzugefügt. MCP-Server und API-Verhalten unverändert; kein neuer Serverbuild.
 ## Quellenstatus und Aktualisierung
 
 Diese Wissensbasis wurde aus `mcp-server.py`, `docs/BETRIEB.md`,
-`README.md` und `AGENTS.md` zusammengestellt und für v0.1.8 aktualisiert.
+`README.md` und `AGENTS.md` zusammengestellt und für v0.1.9 aktualisiert.
 Die EntitySet-Liste ist die im Servercode freigegebene Liste; Feldlisten
 und Navigationen sind Beispiele aus den im Code verwendeten Abfragen und
 Toolbeschreibungen. Das Aggregations-Paging wurde exemplarisch an einem

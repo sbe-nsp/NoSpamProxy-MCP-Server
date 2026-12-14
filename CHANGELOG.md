@@ -5,6 +5,30 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.9 – 2026-12-14 14:01 UTC
+
+- Sandbox-Fundsuche sortiert Nichttreffer vor dem Antwortgrößenlimit aus;
+  `top`, `scanned_operations_on_page` und `next_skip` beziehen sich weiter
+  auf die Rohoperationen. Leere Seiten können weitere Treffer haben.
+- `get_message_statistics`, `get_blocking_reasons`, `get_mime_type_statistics`,
+  `get_recalled_messages` und `get_sandbox_analyses` akzeptieren optional
+  `end_utc` für feste Vergleichszeiträume. Die obere Zeitgrenze ist nun
+  exklusiv; bestehende Aufrufe ohne Parameter verwenden den Aufrufzeitpunkt.
+- `get_mime_type_statistics(include_status=true)` gruppiert Anhänge nach
+  Nachrichtenstatus, nicht nach individuellem Anhangsurteil. Fehlende oder
+  inkonsistente Statusgruppen werden als unvollständig ausgewiesen.
+- `$apply` auf `Recalls` wird bei HTTP-Fehlern nicht identisch wiederholt.
+  Für nach Nachrichtenzeit gezählte Recall-Kandidaten die Gruppierung nach
+  `WasRecalled` verwenden; das zählt keine Recall-Ereignisse.
+- Reporthinweise erläutern TLS-Aussagegrenzen, Ergebnisqualität und die
+  ungeklärte Abweichung zwischen Richtungszuordnung und Portalmetadaten.
+  Die bestehende Zuordnung wurde nicht verändert.
+- Kompatibilität: 31 Tools, `.env` und Abhängigkeiten unverändert. Server
+  neu starten, Tool-Liste und OpenWebUI-Wissensbasis aktualisieren.
+- Validierung: Mocktests für Paging, Zeitfenster, MIME-Gruppen und Fehler;
+  live zwei angrenzende 14-Tage-Zeiträume, MIME-Statusgruppen und zwei
+  Sandbox-Seiten geprüft. Kein vollständiger Live-Scan.
+
 ## v0.1.8 – 2026-12-14 13:37 UTC
 
 - Sandbox-Fundsuche liest begrenzte Seiten ohne langsamen Textfilter und

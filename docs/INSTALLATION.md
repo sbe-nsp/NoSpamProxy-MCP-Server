@@ -2,7 +2,7 @@
 
 **Für:** eine erste Installation ohne vorhandenes Git, Python oder FastMCP
 
-**Serverversion:** v0.1.8 · **Stand:** 14.12.2026
+**Serverversion:** v0.1.9 · **Stand:** 14.12.2026
 
 Ziel: Der Server liegt in `C:\nsp-mcp`, liest seine Einstellungen aus `.env`
 und ist lokal über `http://127.0.0.1:8000/` erreichbar.
@@ -362,11 +362,13 @@ Set-Location C:\nsp-mcp
 
 Am Ende sollte `OK` erscheinen.
 
-Bei einem Update auf v0.1.8 bleiben bestehende `.env` und die Installationsbefehle
+Bei einem Update auf v0.1.9 bleiben bestehende `.env` und die Installationsbefehle
 unverändert. Server neu starten und in OpenWebUI die Verbindung bzw.
 Tool-Liste neu laden: Es werden jetzt 31 Tools angeboten, darunter
 `analyze_content_filter_configuration`, `get_sandbox_analyses` und `get_message_operations`.
 Die aktualisierte OpenWebUI-Wissensbasis ebenfalls ersetzen.
+Für vergleichbare Reportzeiträume `end_utc` mit einem festen UTC-Zeitpunkt
+setzen; Näheres zu den Grenzen und neuen Parametern steht in der Betriebsanleitung.
 
 Regelprüfung im neuen Chat: „Rufe analyze_rule_usage mit days_back=90 und
 evidence_limit=0 auf. Sortiere nach last_applied absteigend, unbekannte

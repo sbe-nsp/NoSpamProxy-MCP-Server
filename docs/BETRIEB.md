@@ -1,6 +1,6 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.8
+**Version:** v0.1.9
 **Dokumentationsstand:** 14.12.2026
 
 ## 1. Zweck und Grenzen
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.8). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.9). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.8 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.9 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -174,7 +174,7 @@ Die folgende Tabelle ordnet alle 31 Tools ein.
 | `analyze_content_filter_configuration` | Kompakte Datei-/Vertrauensbedingungen mit konfigurierten Sandbox-/Inhaltsfilteraktionen |
 | `get_message_tracking_metadata` | Tracking-Schema, komplexe Typen, Beschreibungen und deklarierte Grenzen |
 | `query_message_tracking` | Gezielte Tracking-Abfrage; `$apply` mit vorangestelltem Filter, optionaler Seitenfortsetzung und 32.000-Zeichen-Budget, direkte `Operations`-Abfragen gesperrt |
-| `get_mime_type_statistics` | MIME-Häufigkeiten und Größen mit Aggregations-/Scan-Rückfallwegen |
+| `get_mime_type_statistics` | MIME-Häufigkeiten, Größen und optional Nachrichtenstatus mit Aggregations-/Scan-Rückfallwegen |
 | `run_nospamproxy_health_check` | Issues, Tenant, Lizenz, DNS, Domains, Zertifikate und Mailfluss |
 | `analyze_rule_usage` | Regelanwendung im Zeitraum; Aggregation, Belege und Scan-Rückfall |
 | `get_message_statistics` | Gruppenstatistik für unterstützte Nachrichtenfelder, optional nach Richtung gefiltert |
@@ -217,9 +217,24 @@ Für `search_messages` und `count_messages` kann `query.direction`, für
 `get_message_statistics` der Parameter `direction` gesetzt werden:
 `incoming` filtert `WasReceivedFromRelayServer eq false`, `outgoing` filtert
 `WasReceivedFromRelayServer eq true`. Ohne Angabe werden beide Richtungen
-berücksichtigt. Bei einer Gruppierung nach `WasReceivedFromRelayServer`
-bedeutet `false` eingehend und `true` ausgehend. Für eigene Abfragen mit
-`query_message_tracking` gilt dieselbe Zuordnung.
+berücksichtigt. Diese bestehende Zuordnung widerspricht der Beschreibung
+der Metadaten eines getesteten Portals. Sie wurde nicht geändert und muss
+anhand bekannter Nachrichten des eigenen Portals überprüft werden; bis dahin
+Richtungsergebnisse nicht als gesichert ausgeben.
+
+Für exakt angrenzende Vergleiche akzeptieren `get_message_statistics`,
+`get_blocking_reasons`, `get_mime_type_statistics`, `get_recalled_messages`
+und `get_sandbox_analyses` optional `end_utc` als ISO-8601-Zeitpunkt mit
+Zeitzone. `hours_back=336` betrachtet 14 Tage, Start inklusive und Ende
+exklusive. Für die Vorperiode `period_start_utc` des aktuellen Zeitraums
+als `end_utc` übernehmen. Für jede Seite dasselbe Ende verwenden.
+Ohne `end_utc` wird wie bisher der Aufrufzeitpunkt verwendet; die obere
+Zeitgrenze ist jetzt exklusiv.
+
+`TlsProtocol` beschreibt laut getesteten Metadaten die Verbindung, auf der
+NoSpamProxy die Nachricht empfängt, nicht notwendig den ausgehenden SMTP-Hop
+zum Empfänger. Eine TLS-Verteilung nach Nachrichtenrichtung ist daher keine
+Verteilung der TLS-Versionen der externen Zustellverbindungen.
 
 ### 6.1 Typische Chatbot-Abfragen ab v7.2
 
@@ -239,7 +254,7 @@ bedeutet `false` eingehend und `true` ausgehend. Für eigene Abfragen mit
 | Welche Dateien werden laut Einstellung in der Sandbox geprüft? | `analyze_content_filter_configuration(top=10)`; Einstellungen, keine Funde oder bewiesene Regelaktivierung |
 
 `get_recalled_messages`: `hours_back` 1–8760, `top` bis 200 und höchstens
-`NSP_MAX_RESULTS`, `skip` ab 0. Die Ausgabe enthält `value`, `row_count`,
+`NSP_MAX_RESULTS`, `skip` ab 0 und optional `end_utc`. Die Ausgabe enthält `value`, `row_count`,
 `period_start_utc`, `period_end_utc`, `period_basis="message_sent"`,
 `method="summary_filter"`, `has_more`, `next_skip`, `truncated` und
 `limitations`. Bei `has_more=true` mit `next_skip` weiterlesen.
@@ -451,12 +466,18 @@ nur bei Dateistatus `Infected` oder `sandboxAnalysisStatus`
 sichtbar und ist kein bestätigter Fund.
 `confirmed_detections_on_page` zählt bestätigte Zeilen der Seite.
 Ohne den Parameter bleibt das Verhalten unverändert.
+Ab v0.1.9 werden Nichttreffer vor der Anwendung des Antwortgrößenlimits
+ausgesondert. `scanned_operations_on_page` und `next_skip` beziehen sich
+weiterhin auf die Position im ursprünglichen Scan.
 
 `query_message_tracking` wiederholt einen Lesetimeout bei `$apply` auf
 `MessageOperations` nicht automatisch: Solche Abfragen können sehr teuer
 sein. Für Sandbox-Funde bevorzugt das Fachtool nutzen; andere Analysen
 mit kleineren Zeiträumen oder gezielten Filtern erneut versuchen. Ein
 Timeout ist kein Nullergebnis.
+Auch `$apply` auf `Recalls` wird nach HTTP-Fehlern nicht identisch
+wiederholt. Für Zählungen nach Nachrichtendatum `get_message_statistics`
+mit `group_by=["WasRecalled"]` nutzen: Tracking-Zeilen, keine Recall-Ereignisse.
 
 `diagnose_message` gibt ab v0.1 erfolgreich geparste Operationen nur noch
 als `parsed_data` aus (`Operation.Data` entfällt, `output_format` =
@@ -575,7 +596,8 @@ Beispielparameter:
   "hours_back": 336,
   "max_messages": 20000,
   "concurrency": 10,
-  "max_attachments": 100000
+  "max_attachments": 100000,
+  "include_status": true
 }
 ```
 
@@ -590,6 +612,13 @@ Wichtige Ergebnisfelder:
 - `messages_scanned`: bei Aggregation Anzahl im Zeitraum, nicht einzeln geladene Mails.
 - `messages_with_attachments`, `total_attachments`, `mime_type_count`.
 - `period_start_utc`, `hours_back`, `message_limit_reached`.
+- `period_end_utc`: exklusives Ende; optional festgelegt mit `end_utc`.
+- Bei `include_status=true`: `message_status_counts` zählt Anhänge je
+  Status der übergeordneten Nachricht, nicht Einzelurteile über Anhänge.
+  Separate Abfragen können bei laufender Verarbeitung abweichen; bei
+  fehlgeschlagener oder inkonsistenter Gruppierung ist `status=incomplete`.
+  Ist die Aggregation nicht verfügbar, enthält der Rückfallweg keine
+  Statusaufschlüsselung und meldet die Einschränkung.
 
 Bei vereinfachter Aggregation können Nachrichtenzahl pro MIME-Typ oder
 Größensummen fehlen. Fehlende Werte sind nicht null Anhänge bzw. null Bytes.
@@ -682,7 +711,8 @@ Set-Location C:\nsp-mcp
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-v0.1.8 wurde mit Mocktests und zwei fortgesetzten Sandbox-Seiten an einem
+v0.1.9 wurde mit Mocktests sowie zwei benachbarten 14-Tage-Zeiträumen,
+MIME-Statusaggregation und zwei fortgesetzten Sandbox-Seiten an einem
 Live-Portal geprüft. Ein vollständiger Live-Scan wurde nicht durchgeführt.
 Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
