@@ -5,6 +5,32 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.11 – 2026-12-14 15:19 UTC
+
+- MIME-Typen und zugehörige Nachrichtenstatus entstehen bei
+  `include_status=true` aus einer gemeinsamen Aggregation statt zwei
+  zeitlich getrennten Abfragen. Summen und Statusgruppen sind dadurch
+  konsistent; andere Gesamtzähler bleiben separate Abfragen. Bei nicht
+  unterstützter Statusgruppierung wird ein unvollständiger Rückfall mit
+  MIME-Summen ohne Statusgruppen angeboten.
+- Serverseitige `@odata.nextLink`-Fortsetzungen bei Aggregationen werden
+  nicht mehr als vollständiges Ergebnis unterschlagen.
+- `UrlVisits`-Aggregationen wiederholen Lesetimeouts standardmäßig nicht;
+  `retry_url_visits_timeout=true` aktiviert die konfigurierten Retries.
+  Ein Timeout bleibt ein Fehler, kein Nullergebnis.
+- `Recalls`-Zählungen wiederholen HTTP 500 nicht automatisch und fallen
+  bei nicht unterstützter Zählung nicht auf einen begrenzten lokalen Scan
+  zurück. Hilfetexte unterscheiden Recall-Ereignisse von nachrichtenzeit-
+  bezogenen Tracking-Zeilen und erklären das komplexe Feld `Summary`.
+- Kompatibilität: 31 Tools und `.env` unverändert; der optionale
+  Toolparameter und das Timeout-Verhalten sind neu. Server neu starten,
+  OpenWebUI-Tools und Wissensbasis aktualisieren.
+- Validierung: Mocktests für Gruppierungen, Fehler, Fortsetzungen und
+  Retry-Verhalten. Live zwei feste Sieben-Tage-MIME-Vergleiche mit der
+  bisherigen Gruppierung abgeglichen, Recall-Zählung erfolgreich und
+  einen URL-Lesetimeout nach einem statt drei Versuchen geprüft. Der
+  ursprüngliche Recall-HTTP-500 wurde nicht live reproduziert.
+
 ## v0.1.10 – 2026-12-14 14:09 UTC
 
 - Die vom Anwender bestätigte Nachrichtenrichtung wird eindeutig dokumentiert:

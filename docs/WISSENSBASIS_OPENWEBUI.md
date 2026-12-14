@@ -1,6 +1,6 @@
 # NoSpamProxy MCP – Wissensbasis für OpenWebUI
 
-**Dokumentversion:** 9 · **Stand:** 2026-12-14 14:09 UTC · **Servercode:** v0.1.10
+**Dokumentversion:** 10 · **Stand:** 2026-12-14 15:19 UTC · **Servercode:** v0.1.11
 
 **Quelle:** Repository-Code und Projektdokumentation. Für dieses Dokument
 wurden keine Live-Metadaten oder Produktionsdatensätze abgerufen.
@@ -60,7 +60,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 - Die API-Pfade im Servercode sind `/api/message-tracking` und `/odata/v4`.
   Die tatsächliche Basis-URL kommt aus `NSP_BASE_URL`; sie ist nicht in
   dieser Wissensbasis festgelegt.
-- Die Versionskennung `v0.1.10` bezeichnet den MCP-Server. Eine vom
+- Die Versionskennung `v0.1.11` bezeichnet den MCP-Server. Eine vom
   `ApiVersion`-Singleton gelieferte NoSpamProxy-Version wurde hier nicht
   ermittelt.
 - Bereits aus aktuellen Toolbeschreibungen oder erfolgreichen Antworten
@@ -106,12 +106,14 @@ bewahrt die ursprüngliche Beschreibung und ergänzt beim Feldabruf einen
 korrigierenden Interpretationshinweis. Ohne Richtungsfilter werden beide
 Richtungen berücksichtigt.
 
-## Vergleichsreport über 14 Tage
+## Vergleichsreport über zwei Zeiträume
 
 - Für `get_message_statistics`, `get_blocking_reasons`,
   `get_mime_type_statistics`, `get_recalled_messages` und
-  `get_sandbox_analyses` `hours_back=336` und einen festen ISO-8601-Zeitpunkt
-  mit Zeitzone als `end_utc` setzen. Das zurückgegebene `period_start_utc`
+  `get_sandbox_analyses` denselben Zeitraum und einen festen ISO-8601-Zeitpunkt
+  mit Zeitzone als `end_utc` setzen. Bei insgesamt 14 Tagen als 7 gegen 7
+  Tage `hours_back=168` verwenden; bei 14 gegen 14 Tagen `hours_back=336`.
+  Das zurückgegebene `period_start_utc`
   als `end_utc` der Vorperiode verwenden. Start ist inklusive, Ende
   exklusive. Beim Paging die Zeitgrenzen beibehalten; eine Seite ist kein
   vollständiger Scan, solange `has_more=true`. Die Sandbox verwendet
@@ -121,7 +123,9 @@ Richtungen berücksichtigt.
   `get_message_statistics` bevorzugen und `truncated` beachten.
   `WasRecalled` zählt Tracking-Zeilen nach Nachrichtenzeit, nicht
   Recall-Ereignisse; eine fehlgeschlagene `Recalls`-Aggregation nicht
-  wiederholt unverändert aufrufen.
+  wiederholt unverändert aufrufen. Bei `Recalls` ist `Summary` ein
+  komplexes Feld, keine `$expand`-Navigation; `RecallSummary`-Metadaten
+  und die tatsächlich unterstützten Zeitfelder prüfen.
 - `get_mime_type_statistics(include_status=true)` liefert Anhänge je
   MIME-Typ und Status der übergeordneten Nachricht, keine individuellen
   Anhangsurteile. Für Top 10 nach `attachment_count` sortieren und
@@ -132,7 +136,10 @@ Richtungen berücksichtigt.
   Nachrichten oder der eindeutige Grund der Ablehnung.
 - URL-Klassifikation nicht als blockierten Klick ausgeben. Fehlende
   Detaildaten, nicht unterstützte Abfragen und unbekannte Werte ausdrücklich
-  nennen statt Null oder einen Trend zu erfinden.
+  nennen statt Null oder einen Trend zu erfinden. `VisitedOn` ist der
+  Besuchszeitpunkt, nicht die Nachrichtenzeit. Nach einem Timeout eine
+  engere Abfrage versuchen; `retry_url_visits_timeout=true` aktiviert
+  bei Bedarf die konfigurierten automatischen Wiederholungen für `$apply`.
 - Für TLS-Verteilungen nach `WasReceivedFromRelayServer` und `TlsProtocol`
   gruppieren. `TlsProtocol` beschreibt die empfangende Verbindung, nicht
   zwingend den ausgehenden Zustell-Hop. Prozentwerte je Richtung auf deren
@@ -213,6 +220,8 @@ Portal verfügbar ist, muss über Metadaten und Berechtigungen geprüft werden.
   Gruppierungsschlüsseln setzen. `next_skip` bis `has_more=false` folgen;
   `total_rows` ist unbekannt und die 32.000-Zeichen-Grenze kann Seiten
   verkürzen. Sich ändernde Daten können Offset-Seiten verschieben.
+  Serverseitige `@odata.nextLink`-Fortsetzungen bei Aggregationen werden
+  nicht stillschweigend ignoriert, sondern als Fehler gemeldet.
 - Für die Dauer von temporärer Sandbox-Ablehnung bis Annahme echte
   `SandboxAnalysis`-Belege verwenden. Eine gleiche `MessageId` allein
   garantiert keine eindeutige Verknüpfung oder vollständige Wiederholungsfolge.
@@ -369,7 +378,7 @@ hinzugefügt. MCP-Server und API-Verhalten unverändert; kein neuer Serverbuild.
 ## Quellenstatus und Aktualisierung
 
 Diese Wissensbasis wurde aus `mcp-server.py`, `docs/BETRIEB.md`,
-`README.md` und `AGENTS.md` zusammengestellt und für v0.1.10 aktualisiert.
+`README.md` und `AGENTS.md` zusammengestellt und für v0.1.11 aktualisiert.
 Die EntitySet-Liste ist die im Servercode freigegebene Liste; Feldlisten
 und Navigationen sind Beispiele aus den im Code verwendeten Abfragen und
 Toolbeschreibungen. Das Aggregations-Paging wurde exemplarisch an einem

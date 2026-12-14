@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.10", "event": event}
+              "schema_version": 2, "server_version": "v0.1.11", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -230,10 +230,11 @@ SAFE_APPLY = re.compile(r"^[A-Za-z0-9_.,;:()/$' \-]+$")
 
 class NspError(RuntimeError):
     def __init__(self, message: str, status_code: int | None = None,
-                 permission_hint: dict[str, Any] | None = None) -> None:
+                 permission_hint: dict[str, Any] | None = None, hint: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.permission_hint = permission_hint
+        self.hint = hint
 
 
 def transport_error_type(exc: httpx.TransportError) -> str:
@@ -422,7 +423,7 @@ class NspClient:
 
     async def request(self, method: str, path: str, *, params: dict[str, Any] | None = None,
                       json_body: Any = None, retry_limit: int | None = None,
-                      retry_read_timeout: bool = True) -> Any:
+                      retry_read_timeout: bool = True, retry_http_500: bool = True) -> Any:
         if not path.startswith("/") or path.startswith("//") or "://" in path:
             raise NspError("Only relative API paths are allowed")
         resource = self.resource_of(path)
@@ -446,7 +447,8 @@ class NspClient:
                 diagnostic_retry("transport_error")
                 await asyncio.sleep(0.5 * 2 ** attempt)
                 continue
-            if r.status_code in RETRY_STATUS and attempt < retries:
+            if (r.status_code in RETRY_STATUS and attempt < retries
+                    and (r.status_code != 500 or retry_http_500)):
                 diagnostic_retry("http_status")
                 retry_after = r.headers.get("retry-after", "")
                 if r.status_code == 500:
@@ -487,22 +489,28 @@ class NspClient:
         values = data.get("value", []) if isinstance(data, dict) else []
         return values if isinstance(values, list) else []
 
-    async def count(self, path: str, filter_expression: str | None = None) -> int:
+    async def count(self, path: str, filter_expression: str | None = None, *,
+                    retry_http_500: bool = True, allow_client_fallback: bool = True) -> int:
         """Inline $count first: the /$count endpoint drops the connection for some sets
         (e.g. Issues, Servers), while ?$count=true&$top=0 works on all countable sets."""
         params: dict[str, Any] = {"$count": "true", "$top": 0}
         if filter_expression:
             params["$filter"] = filter_expression
-        data = await self.request("GET", path, params=params)
+        data = await self.request("GET", path, params=params, retry_http_500=retry_http_500)
         if isinstance(data, dict) and isinstance(data.get("@odata.count"), int):
             return data["@odata.count"]
         try:
             value = await self.request("GET", f"{path}/$count",
-                                       params={"$filter": filter_expression} if filter_expression else None)
+                                       params={"$filter": filter_expression} if filter_expression else None,
+                                       retry_http_500=retry_http_500)
             if isinstance(value, dict):
                 value = value.get("value", value.get("@odata.count"))
             return int(str(value).strip().lstrip("\ufeff"))
-        except (NspError, ValueError):
+        except (NspError, ValueError) as exc:
+            if not allow_client_fallback:
+                if isinstance(exc, NspError):
+                    raise
+                raise NspError("The API did not return a valid count") from exc
             diagnostic("fallback", strategy="client_side_count")
             # Set without count support: count the (small) collection client-side.
             return len(await load_all(path, {"$filter": filter_expression} if filter_expression else None))
@@ -512,8 +520,11 @@ class NspClient:
         """Server-side OData $apply aggregation (groupby/aggregate/filter)."""
         data = await self.request("GET", path, params={"$apply": expression}, retry_limit=retry_limit,
                                   retry_read_timeout=retry_read_timeout)
-        if not isinstance(data, dict) or not isinstance(data.get("value"), list):
+        if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
+                or not all(isinstance(row, dict) for row in data["value"])):
             raise NspError("Aggregation response contained no value collection")
+        if data.get("@odata.nextLink"):
+            raise NspError("Aggregation returned server-driven paging; use a paged query or a narrower scope")
         rows = data["value"]
         return [{k: v for k, v in row.items() if not k.startswith("@odata")} for row in rows]
 
@@ -602,10 +613,13 @@ def tool_error(exc: Exception) -> dict[str, Any]:
         code = exc.status_code
         message = str(exc)
         match = re.search(r'"message"\s*:\s*"([^"]*)"', message)
-        hint = ERROR_HINTS.get(code or 0, "Request to NoSpamProxy failed; retry later or narrow the query.")
+        hint = exc.hint or ERROR_HINTS.get(code or 0, "Request to NoSpamProxy failed; retry later or narrow the query.")
         if isinstance(exc.__cause__, httpx.ReadTimeout):
             hint = ("The API read timed out. Narrow the time range and filters; for Urls/UniqueUrls "
                     "query URL instances, messages and UrlVisits separately instead of broad $expand. "
+                    "For UrlVisits, VisitedOn is the visit time, not the message Sent time. "
+                    "UrlVisits aggregations do not retry read timeouts by default; "
+                    "retry_url_visits_timeout=true opts in to configured retries. "
                     "For sandbox detections use get_sandbox_analyses(only_detections=true) and "
                     "follow next_skip even on empty pages; avoid expensive MessageOperations aggregations. "
                     "A timeout is not evidence that no results exist.")
@@ -1904,6 +1918,7 @@ async def query_message_tracking(
     count_only: bool = False,
     apply: str | None = None,
     apply_page: bool = False,
+    retry_url_visits_timeout: bool = False,
 ) -> Any:
     """Read-only OData query against any Message Tracking EntitySet.
 
@@ -1942,6 +1957,9 @@ async def query_message_tracking(
     visits for a shared hash are not evidence of clicks on every message.
     UrlVisits.IsMalicious is a classification, not a blocked-visit result;
     zero lifetime unprotected visits does not prove no direct access.
+    UrlVisits $apply timeouts are not retried automatically by default; narrow
+    the request or set retry_url_visits_timeout=true to use configured retries.
+    A timeout is not a zero result. For visits use VisitedOn as the visit time.
     Filter message Sent for the requested period; LastSeenOn and visit times
     are not message dates. Current IsMalicious is not historical classification.
     Follow paging and report incomplete results; never conclude "no mails"
@@ -1963,8 +1981,13 @@ async def query_message_tracking(
     problems = await field_problems(TRACKING, entity_set, select,
                                     None if apply_page else order_by, expand)
     if problems:
+        hint = "Use only the listed property names (case-sensitive); expand accepts navigation properties."
+        if entity_set == "Recalls" and "Summary" in problems["valid_properties"]:
+            hint += (" Recalls.Summary is a complex property, not an expandable navigation. "
+                     "Inspect RecallSummary metadata; use get_message_statistics with WasRecalled "
+                     "for tracking-row counts by message Sent, not recall-event counts.")
         return {"status": "invalid_query", "entity_set": entity_set, **problems,
-                "hint": "Use only the listed property names (case-sensitive); expand accepts navigation properties."}
+                "hint": hint}
     path = f"{TRACKING}/{entity_set}"
     if apply:
         if len(apply) > 1000 or not SAFE_APPLY.fullmatch(apply):
@@ -1972,17 +1995,30 @@ async def query_message_tracking(
         if filter_expression:
             # $apply ignores a separate $filter; fold it in instead of silently dropping it.
             apply = f"filter({filter_expression})/{apply}"
+        retry_timeout = (entity_set not in {"MessageOperations", "UrlVisits"}
+                         or (entity_set == "UrlVisits" and retry_url_visits_timeout))
         if apply_page:
             return await paged_apply_result(path, entity_set, apply, order_by, top, skip,
-                                            select, expand)
+                                            select, expand, retry_timeout)
         rows = await CLIENT.apply(path, apply, retry_limit=0 if entity_set == "Recalls" else None,
-                                  retry_read_timeout=entity_set != "MessageOperations")
+                                  retry_read_timeout=retry_timeout)
         ignored = [name for name, value in (("select", select), ("order_by", order_by),
                                             ("expand", expand), ("skip", skip)) if value]
         return bounded_apply_result({"entity_set": entity_set, "apply": apply,
                                      **({"ignored_options": ignored} if ignored else {})}, rows)
     if count_only:
-        return {"entity_set": entity_set, "count": await CLIENT.count(path, filter_expression)}
+        try:
+            count = await CLIENT.count(path, filter_expression, retry_http_500=entity_set != "Recalls",
+                                       allow_client_fallback=entity_set != "Recalls")
+        except NspError as exc:
+            if entity_set == "Recalls" and exc.status_code == 500:
+                raise NspError(str(exc), exc.status_code, hint=(
+                    "Recalls count failed; it is not zero. Check supported fields and a narrower filter. "
+                    "For recalled tracking rows by message Sent, use get_message_statistics with "
+                    "group_by=['WasRecalled']; those rows are not recall events."
+                )) from exc
+            raise
+        return {"entity_set": entity_set, "count": count}
     top = min(max(top, 1), SETTINGS.max_results)
     params = build_query(select, filter_expression, order_by, expand, top, max(skip, 0))
     retry_limit = 0 if entity_set in {"Urls", "UniqueUrls"} and expand else None
@@ -2000,7 +2036,8 @@ async def query_message_tracking(
 
 
 async def paged_apply_result(path: str, entity_set: str, apply: str, order_by: str | None,
-                             top: int, skip: int, select: str | None, expand: str | None) -> dict[str, Any]:
+                             top: int, skip: int, select: str | None, expand: str | None,
+                             retry_read_timeout: bool) -> dict[str, Any]:
     groups = re.findall(r"groupby\s*\(\s*\(([^()]*)\)", apply, re.IGNORECASE)
     if len(groups) != 1 or not order_by:
         raise ValueError("apply_page requires one groupby and order_by covering all group keys")
@@ -2016,7 +2053,7 @@ async def paged_apply_result(path: str, entity_set: str, apply: str, order_by: s
     data = await CLIENT.request("GET", path, params={
         "$apply": apply, "$orderby": order_by, "$top": page_size + 1, "$skip": offset,
     }, retry_limit=0 if entity_set == "Recalls" else None,
-        retry_read_timeout=entity_set != "MessageOperations")
+        retry_read_timeout=retry_read_timeout)
     if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
             or not all(isinstance(row, dict) for row in data["value"])):
         raise NspError("Aggregation page response contained no valid value collection")
@@ -2159,8 +2196,8 @@ async def get_mime_type_statistics(
     message). Falls back to per-message lookups if the server rejects the
     navigation filter; max_messages and concurrency apply to that fallback.
     end_utc fixes the exclusive period end for comparisons. With
-    include_status=true, group attachment counts by the parent message status;
-    this is not an individual attachment verdict.
+    include_status=true, group attachment counts by the parent message status
+    in the same aggregation as MIME totals; this is not an individual attachment verdict.
     """
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     max_messages = check_range("max_messages", max_messages, 1, 20000)
@@ -2173,54 +2210,68 @@ async def get_mime_type_statistics(
     limitations: list[dict[str, Any]] = []
 
     nav_filter = f"MessageTrackSummary/Sent ge {since_value} and MessageTrackSummary/Sent lt {end_value}"
-    (messages_in_period, count_error), (agg_rows, agg_error), (distinct_rows, _) = await asyncio.gather(
+    aggregate_variants = [
+        "$count as n,Size with sum as total_size_bytes,MessageTrackId with countdistinct as message_count",
+        "$count as n,Size with sum as total_size_bytes",
+        "$count as n",
+    ]
+    fields = ["MimeType", "MessageTrackSummary/Status"] if include_status else ["MimeType"]
+    (messages_in_period, count_error), (agg_rows, agg_error), (distinct_rows, distinct_error) = await asyncio.gather(
         safe(CLIENT.count(SUMMARIES, period_filter)),
-        safe(grouped(f"{TRACKING}/Attachments", ["MimeType"], nav_filter, [
-            "$count as n,Size with sum as total_size_bytes,MessageTrackId with countdistinct as message_count",
-            "$count as n,Size with sum as total_size_bytes",
-            "$count as n",
-        ])),
+        safe(grouped(f"{TRACKING}/Attachments", fields, nav_filter, aggregate_variants)),
         safe(CLIENT.apply(f"{TRACKING}/Attachments",
                           f"filter({nav_filter})/aggregate(MessageTrackId with countdistinct as m)")),
     )
-    if count_error:
+    if count_error is not None:
         limitations.append({"check": "message_count", "reason": count_error})
+    if (distinct_error is None and
+            (len(distinct_rows) != 1 or type(distinct_rows[0].get("m")) is not int
+             or distinct_rows[0]["m"] < 0)):
+        distinct_error = "The distinct message count aggregation returned no valid count."
+    if distinct_error is not None:
+        limitations.append({"check": "messages_with_attachments", "reason": distinct_error})
+    status_error = agg_error if include_status else None
+    if status_error is not None:
+        limitations.append({"check": "mime_message_status", "reason": status_error})
+        agg_rows, agg_error = await safe(grouped(
+            f"{TRACKING}/Attachments", ["MimeType"], nav_filter, aggregate_variants))
     if agg_error is None:
-        rows = sorted(({
-            "mime_type": key_of(r.get("MimeType")),
-            "attachment_count": int(r.get("n") or 0),
-            "message_count": r.get("message_count"),
-            "total_size_bytes": r.get("total_size_bytes"),
-        } for r in agg_rows), key=lambda item: (-item["attachment_count"], item["mime_type"]))
-        distinct = distinct_rows[0].get("m") if distinct_rows else None
-        if include_status:
-            status_rows, status_error = await safe(grouped(
-                f"{TRACKING}/Attachments", ["MimeType", "MessageTrackSummary/Status"], nav_filter,
-                ["$count as n"]))
-            if status_error:
-                limitations.append({"check": "mime_message_status", "reason": status_error})
-            else:
-                counts: dict[str, list[dict[str, Any]]] = {}
-                for item in status_rows:
-                    summary = item.get("MessageTrackSummary")
-                    if not isinstance(summary, dict) or "Status" not in summary:
-                        raise NspError("MIME status aggregation returned an invalid parent status")
-                    counts.setdefault(key_of(item.get("MimeType")), []).append({
-                        "message_status": summary["Status"], "attachment_count": item.get("n"),
-                    })
-                for row in rows:
-                    row["message_status_counts"] = counts.get(row["mime_type"], [])
-                    status_counts = [item["attachment_count"] for item in row["message_status_counts"]]
-                    if (not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
-                                for value in status_counts)
-                            or sum(status_counts) != row["attachment_count"]):
-                        status_error = "MIME totals and message-status groups disagree."
-                if counts.keys() - {row["mime_type"] for row in rows}:
-                    status_error = "MIME totals and message-status groups disagree."
-                if status_error:
-                    limitations.append({"check": "mime_message_status", "reason": status_error})
+        if include_status and status_error is None:
+            by_mime: dict[str, dict[str, Any]] = {}
+            for item in agg_rows:
+                summary, count = item.get("MessageTrackSummary"), item.get("n")
+                if (not isinstance(summary, dict) or "Status" not in summary
+                        or not isinstance(count, int) or isinstance(count, bool) or count < 0):
+                    raise NspError("MIME status aggregation returned an invalid parent status or count")
+                mime_type = key_of(item.get("MimeType"))
+                entry = by_mime.setdefault(mime_type, {
+                    "mime_type": mime_type, "attachment_count": 0, "message_count": 0,
+                    "total_size_bytes": 0, "message_status_counts": [],
+                })
+                entry["attachment_count"] += count
+                entry["message_status_counts"].append({
+                    "message_status": summary["Status"], "attachment_count": count,
+                })
+                # Each MessageTrackId has one parent status, so its status groups are disjoint.
+                for metric in ("message_count", "total_size_bytes"):
+                    value = item.get(metric)
+                    if (entry[metric] is None or not isinstance(value, int)
+                            or isinstance(value, bool) or value < 0):
+                        entry[metric] = None
+                    else:
+                        entry[metric] += value
+            rows = sorted(by_mime.values(), key=lambda item: (-item["attachment_count"], item["mime_type"]))
+        else:
+            rows = sorted(({
+                "mime_type": key_of(r.get("MimeType")),
+                "attachment_count": int(r.get("n") or 0),
+                "message_count": r.get("message_count"),
+                "total_size_bytes": r.get("total_size_bytes"),
+            } for r in agg_rows), key=lambda item: (-item["attachment_count"], item["mime_type"]))
+        distinct = None if distinct_error is not None else distinct_rows[0]["m"]
         return {
-            "status": "incomplete" if include_status and status_error else "complete",
+            "status": "incomplete" if any(error is not None for error in
+                                          (status_error, count_error, distinct_error)) else "complete",
             "method": "apply_groupby",
             "hours_back": hours_back,
             "period_start_utc": since_value,

@@ -1,6 +1,6 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.10
+**Version:** v0.1.11
 **Dokumentationsstand:** 14.12.2026
 
 ## 1. Zweck und Grenzen
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.10). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.11). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.10 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.11 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -478,6 +478,18 @@ Timeout ist kein Nullergebnis.
 Auch `$apply` auf `Recalls` wird nach HTTP-Fehlern nicht identisch
 wiederholt. Für Zählungen nach Nachrichtendatum `get_message_statistics`
 mit `group_by=["WasRecalled"]` nutzen: Tracking-Zeilen, keine Recall-Ereignisse.
+Bei `query_message_tracking(entity_set="Recalls", count_only=true)` wird
+HTTP 500 nicht automatisch wiederholt; 429 und Transportfehler behalten
+ihre konfigurierten Wiederholungen. Ist kein serverseitiger Zähler verfügbar,
+wird ein Fehler statt einer möglicherweise abgeschnittenen lokalen Zählung
+geliefert.
+
+`$apply` auf `UrlVisits` wiederholt Lesetimeouts standardmäßig nicht.
+Die Abfrage zeitlich und fachlich eingrenzen; eine Wiederholung kann mit
+`retry_url_visits_timeout=true` und den konfigurierten `NSP_RETRIES`
+ausdrücklich aktiviert werden. Das gilt auch für `apply_page=true`.
+`VisitedOn` ist der Besuchszeitpunkt, nicht `Sent` der Nachricht.
+Ein Timeout bedeutet nicht, dass keine Treffer existieren.
 
 `diagnose_message` gibt ab v0.1 erfolgreich geparste Operationen nur noch
 als `parsed_data` aus (`Operation.Data` entfällt, `output_format` =
@@ -615,10 +627,15 @@ Wichtige Ergebnisfelder:
 - `period_end_utc`: exklusives Ende; optional festgelegt mit `end_utc`.
 - Bei `include_status=true`: `message_status_counts` zählt Anhänge je
   Status der übergeordneten Nachricht, nicht Einzelurteile über Anhänge.
-  Separate Abfragen können bei laufender Verarbeitung abweichen; bei
-  fehlgeschlagener oder inkonsistenter Gruppierung ist `status=incomplete`.
-  Ist die Aggregation nicht verfügbar, enthält der Rückfallweg keine
-  Statusaufschlüsselung und meldet die Einschränkung.
+  MIME-Summen und Statusgruppen stammen aus derselben Gruppierung; Größe
+  und Anzahl eindeutiger Nachrichten je Typ werden über die Statusgruppen
+  summiert. Eine Nachricht gehört genau einem Tracking-Status an. Bei
+  fehlgeschlagener Statusgruppierung ist `status=incomplete`; der Rückfall
+  kann MIME-Summen ohne Statusaufschlüsselung liefern. Andere Gesamtzähler
+  werden separat abgefragt und sind kein gemeinsamer Datenbank-Snapshot.
+  Gibt der Server für eine Aggregation `@odata.nextLink` zurück, wird sie
+  nicht als vollständig ausgegeben; ein Fehler beziehungsweise Rückfall
+  macht die Grenze sichtbar.
 
 Bei vereinfachter Aggregation können Nachrichtenzahl pro MIME-Typ oder
 Größensummen fehlen. Fehlende Werte sind nicht null Anhänge bzw. null Bytes.
@@ -717,6 +734,10 @@ Live-Portal geprüft. Ein vollständiger Live-Scan wurde nicht durchgeführt.
 v0.1.10 wurde mit Mocktests sowie einem Live-Metadatenabruf und
 richtungsgefilterten Statistikabfragen geprüft. Die fachliche Zuordnung
 wurde vom Anwender bestätigt, nicht durch diese Abfragen unabhängig belegt.
+v0.1.11 wurde mit Mocktests und Live-Abfragen für MIME-Gruppen zweier
+aufeinanderfolgender Sieben-Tage-Zeiträume, Recall-Zähler und einen
+URL-Timeout geprüft. Die Live-Recall-Zählung war erfolgreich; ein
+HTTP-500-Fehler wurde dafür mit Mocks geprüft.
 Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
 Netzwerk-/Berechtigungseinstellungen können das Verhalten beeinflussen.

@@ -1066,6 +1066,106 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["http_status"], 500)
         self.assertEqual(len(requests), 1)
 
+    async def test_recall_count_500_fails_once_with_safe_alternative(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(500, json={"error": "Unsupported count"})
+        await self.transport(handler)
+        with patch.object(self.server, "field_problems", AsyncMock(return_value=None)):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("query_message_tracking", {
+                    "entity_set": "Recalls", "count_only": True,
+                })).structured_content
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(data["http_status"], 500)
+        self.assertIn("not zero", data["hint"])
+        self.assertIn("get_message_statistics", data["hint"])
+        self.assertEqual(len(requests), 1)
+
+    async def test_recall_unknown_fields_explain_summary_and_tracking_counts(self):
+        problems = {"unknown_fields": ["Sent"], "valid_properties": ["Id", "Summary"],
+                    "navigation_properties": ["MessageTrackSummary"]}
+        with patch.object(self.server, "field_problems", AsyncMock(return_value=problems)):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("query_message_tracking", {
+                    "entity_set": "Recalls", "select": "Sent",
+                })).structured_content
+        self.assertEqual(data["status"], "invalid_query")
+        self.assertIn("complex property", data["hint"])
+        self.assertIn("not recall-event", data["hint"])
+
+    async def test_recall_count_retries_rate_limit_but_never_returns_capped_scan(self):
+        requests = []
+        def handler(request):
+            requests.append(request)
+            if len(requests) == 1:
+                return httpx.Response(429, json={"error": "Rate limited"})
+            return httpx.Response(200, json={"@odata.count": 42, "value": []})
+        await self.transport(handler)
+        with patch.object(self.server, "field_problems", AsyncMock(return_value=None)), \
+             patch.object(self.server.asyncio, "sleep", AsyncMock()):
+            async with Client(self.server.mcp) as client:
+                result = await client.call_tool("query_message_tracking", {
+                    "entity_set": "Recalls", "count_only": True,
+                })
+        self.assertEqual(result.structured_content["count"], 42)
+        self.assertEqual(len(requests), 2)
+
+        requests.clear()
+        def no_count(request):
+            requests.append(request)
+            return httpx.Response(200, json={"value": []})
+        await self.transport(no_count)
+        with patch.object(self.server, "field_problems", AsyncMock(return_value=None)):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("query_message_tracking", {
+                    "entity_set": "Recalls", "count_only": True,
+                })).structured_content
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(len(requests), 2)
+
+    async def test_url_visits_aggregation_timeout_defaults_to_no_retry_with_opt_in(self):
+        requests = []
+        def timeout(request):
+            requests.append(request)
+            raise httpx.ReadTimeout("timeout", request=request)
+        await self.transport(timeout)
+        with patch.object(self.server, "field_problems", AsyncMock(return_value=None)):
+            async with Client(self.server.mcp) as client:
+                for paged in (False, True):
+                    arguments = {
+                        "entity_set": "UrlVisits",
+                        "apply": "groupby((IsMalicious),aggregate($count as n))",
+                    }
+                    if paged:
+                        arguments.update(apply_page=True, order_by="IsMalicious")
+                    data = (await client.call_tool("query_message_tracking", arguments)).structured_content
+                    self.assertEqual(data["status"], "error")
+                    self.assertIn("VisitedOn", data["hint"])
+        self.assertEqual(len(requests), 2)
+
+        def retry_once(request):
+            requests.append(request)
+            if len(requests) == 1:
+                raise httpx.ReadTimeout("timeout", request=request)
+            return httpx.Response(200, json={"value": [{"IsMalicious": True, "n": 7}]})
+        for paged in (False, True):
+            requests.clear()
+            await self.transport(retry_once)
+            with patch.object(self.server, "field_problems", AsyncMock(return_value=None)), \
+                 patch.object(self.server.asyncio, "sleep", AsyncMock()):
+                async with Client(self.server.mcp) as client:
+                    arguments = {
+                        "entity_set": "UrlVisits", "retry_url_visits_timeout": True,
+                        "apply": "groupby((IsMalicious),aggregate($count as n))",
+                    }
+                    if paged:
+                        arguments.update(apply_page=True, order_by="IsMalicious")
+                    result = await client.call_tool("query_message_tracking", arguments)
+            self.assertEqual(result.structured_content["value"][0]["n"], 7)
+            self.assertEqual(len(requests), 2)
+
     async def test_adjacent_reporting_windows_use_exclusive_end(self):
         grouped = AsyncMock(return_value=[])
         with patch.object(self.server, "grouped", grouped):
@@ -1089,14 +1189,13 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid["status"], "error")
 
     async def test_mime_status_breakdown_counts_attachments_per_parent_status(self):
-        async def group(path, fields, *args):
-            if len(fields) == 1:
-                return [{"MimeType": "application/pdf", "n": 3}]
-            return [
-                {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "Success"}, "n": 2},
-                {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "PermanentlyBlocked"}, "n": 1},
-            ]
-        with patch.object(self.server, "grouped", side_effect=group), \
+        group = AsyncMock(return_value=[
+            {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "Success"},
+             "n": 2, "message_count": 1, "total_size_bytes": 100},
+            {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "PermanentlyBlocked"},
+             "n": 1, "message_count": 1, "total_size_bytes": 50},
+        ])
+        with patch.object(self.server, "grouped", group), \
              patch.object(self.server.CLIENT, "count", AsyncMock(return_value=2)), \
              patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[{"m": 2}])):
             async with Client(self.server.mcp) as client:
@@ -1105,33 +1204,84 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
                 })).structured_content
         self.assertEqual(data["status"], "complete")
         self.assertEqual(data["results"][0]["attachment_count"], 3)
+        self.assertEqual(data["results"][0]["message_count"], 2)
+        self.assertEqual(data["results"][0]["total_size_bytes"], 150)
+        self.assertEqual(group.await_count, 1)
+        self.assertEqual(group.call_args.args[1], ["MimeType", "MessageTrackSummary/Status"])
         self.assertEqual(data["results"][0]["message_status_counts"], [
             {"message_status": "Success", "attachment_count": 2},
             {"message_status": "PermanentlyBlocked", "attachment_count": 1},
         ])
         self.assertIn("not an individual attachment verdict", data["status_basis"])
 
-    async def test_mime_status_unavailable_or_inconsistent_is_incomplete(self):
-        for status_rows in (None, [
+    async def test_mime_status_unavailable_uses_totals_and_is_incomplete(self):
+        async def group(path, fields, *args):
+            if len(fields) > 1:
+                raise self.server.NspError("Status grouping unavailable")
+            return [{"MimeType": "application/pdf", "n": 2}]
+        with patch.object(self.server, "grouped", side_effect=group), \
+             patch.object(self.server.CLIENT, "count", AsyncMock(return_value=2)), \
+             patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[{"m": 2}])):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("get_mime_type_statistics", {
+                    "include_status": True,
+                })).structured_content
+        self.assertEqual(data["status"], "incomplete")
+        self.assertEqual(data["results"][0]["attachment_count"], 2)
+        self.assertNotIn("message_status_counts", data["results"][0])
+        self.assertIn("mime_message_status", [item["check"] for item in data["limitations"]])
+
+    async def test_mime_status_group_missing_metric_stays_unknown(self):
+        group = AsyncMock(return_value=[
+            {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "Success"},
+             "n": 2, "message_count": 1, "total_size_bytes": 100},
+            {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "PermanentlyBlocked"},
+             "n": 1},
+        ])
+        with patch.object(self.server, "grouped", group), \
+             patch.object(self.server.CLIENT, "count", AsyncMock(return_value=2)), \
+             patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[{"m": 2}])):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("get_mime_type_statistics", {"include_status": True})).structured_content
+        self.assertEqual(data["results"][0]["attachment_count"], 3)
+        self.assertIsNone(data["results"][0]["message_count"])
+        self.assertIsNone(data["results"][0]["total_size_bytes"])
+
+    async def test_mime_status_group_invalid_count_is_error(self):
+        group = AsyncMock(return_value=[
+            {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "Success"}, "n": None},
+        ])
+        with patch.object(self.server, "grouped", group), \
+             patch.object(self.server.CLIENT, "count", AsyncMock(return_value=2)), \
+             patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[{"m": 2}])):
+            async with Client(self.server.mcp) as client:
+                data = (await client.call_tool("get_mime_type_statistics", {"include_status": True})).structured_content
+        self.assertEqual(data["status"], "error")
+
+    async def test_mime_missing_distinct_total_is_incomplete_not_zero(self):
+        group = AsyncMock(return_value=[
             {"MimeType": "application/pdf", "MessageTrackSummary": {"Status": "Success"}, "n": 2},
-            {"MimeType": "image/png", "MessageTrackSummary": {"Status": "Success"}, "n": 1},
-        ]):
-            async def group(path, fields, *args):
-                if len(fields) == 1:
-                    return [{"MimeType": "application/pdf", "n": 2}]
-                if status_rows is None:
-                    raise self.server.NspError("Status grouping unavailable")
-                return status_rows
-            with self.subTest(status_rows=status_rows), \
-                 patch.object(self.server, "grouped", side_effect=group), \
+        ])
+        for invalid in ([], [{"m": -1}], [{"m": True}], [{"m": "2"}]):
+            with self.subTest(invalid=invalid), \
+                 patch.object(self.server, "grouped", group), \
                  patch.object(self.server.CLIENT, "count", AsyncMock(return_value=2)), \
-                 patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=[{"m": 2}])):
+                 patch.object(self.server.CLIENT, "apply", AsyncMock(return_value=invalid)):
                 async with Client(self.server.mcp) as client:
                     data = (await client.call_tool("get_mime_type_statistics", {
                         "include_status": True,
                     })).structured_content
             self.assertEqual(data["status"], "incomplete")
-            self.assertIn("mime_message_status", [item["check"] for item in data["limitations"]])
+            self.assertIsNone(data["messages_with_attachments"])
+            self.assertIn("messages_with_attachments", [item["check"] for item in data["limitations"]])
+
+    async def test_aggregation_next_link_is_not_silently_discarded(self):
+        await self.transport(lambda request: httpx.Response(200, json={
+            "value": [{"MimeType": "application/pdf", "n": 2}],
+            "@odata.nextLink": "https://private-host.example/next",
+        }))
+        with self.assertRaisesRegex(self.server.NspError, "server-driven paging"):
+            await self.server.CLIENT.apply(f"{self.server.TRACKING}/Attachments", "groupby((MimeType))")
 
     async def test_mime_scan_fallback_uses_qualified_exclusive_bounds(self):
         scan = AsyncMock(return_value=self.server.ScanResult(items=[]))
