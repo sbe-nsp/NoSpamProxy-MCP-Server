@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.11", "event": event}
+              "schema_version": 2, "server_version": "v0.1.12", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -516,17 +516,66 @@ class NspClient:
             return len(await load_all(path, {"$filter": filter_expression} if filter_expression else None))
 
     async def apply(self, path: str, expression: str, *, retry_limit: int | None = None,
-                    retry_read_timeout: bool = True) -> list[dict[str, Any]]:
+                    retry_read_timeout: bool = True,
+                    ordered_fields: list[str] | None = None,
+                    count_filter: str | None = None) -> list[dict[str, Any]]:
         """Server-side OData $apply aggregation (groupby/aggregate/filter)."""
-        data = await self.request("GET", path, params={"$apply": expression}, retry_limit=retry_limit,
-                                  retry_read_timeout=retry_read_timeout)
-        if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
-                or not all(isinstance(row, dict) for row in data["value"])):
-            raise NspError("Aggregation response contained no value collection")
-        if data.get("@odata.nextLink"):
-            raise NspError("Aggregation returned server-driven paging; use a paged query or a narrower scope")
-        rows = data["value"]
-        return [{k: v for k, v in row.items() if not k.startswith("@odata")} for row in rows]
+        params = {"$apply": expression}
+        if ordered_fields:
+            params["$orderby"] = ",".join(ordered_fields)
+        rows: list[dict[str, Any]] = []
+        seen_groups: set[str] = set()
+        paged = False
+        for _ in range(32):
+            data = await self.request("GET", path, params=params, retry_limit=retry_limit,
+                                      retry_read_timeout=retry_read_timeout)
+            if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
+                    or not all(isinstance(row, dict) for row in data["value"])):
+                raise NspError("Aggregation response contained no value collection")
+            page = data["value"]
+            if ordered_fields:
+                for row in page:
+                    if any(field not in row for field in ordered_fields):
+                        raise NspError("Aggregation response omitted a grouping field")
+                    if type(row.get("n")) is not int or row["n"] < 0:
+                        raise NspError("Aggregation response contained an invalid group count")
+                    key = json.dumps([row[field] for field in ordered_fields], sort_keys=True)
+                    if key in seen_groups:
+                        raise NspError("Aggregation paging repeated a group; results may have changed")
+                    seen_groups.add(key)
+            rows.extend(page)
+            if ordered_fields and len(rows) > 10000:
+                raise NspError("Aggregation exceeded the limit of 10000 groups; narrow the scope")
+            link = data.get("@odata.nextLink")
+            if link is None:
+                if paged:
+                    count = await self.count(path, count_filter, retry_http_500=False,
+                                             allow_client_fallback=False)
+                    if sum(row["n"] for row in rows) != count:
+                        raise NspError("Aggregation paging does not match the independent message count")
+                return [{k: v for k, v in row.items() if not k.startswith("@odata")} for row in rows]
+            if not ordered_fields:
+                raise NspError("Aggregation returned server-driven paging; use a paged query or a narrower scope")
+            if not page or not isinstance(link, str):
+                raise NspError("Aggregation returned an invalid paging continuation")
+            try:
+                parsed, base = urlsplit(link), urlsplit(self.s.base_url)
+                pairs = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+                following = dict(pairs)
+                valid_origin = (parsed.scheme == "https" and parsed.hostname == base.hostname
+                                and parsed.port == base.port and parsed.username is None
+                                and parsed.password is None and parsed.path == path and not parsed.fragment)
+            except ValueError as exc:
+                raise NspError("Aggregation returned an invalid paging continuation") from exc
+            if (not valid_origin or len(pairs) != 3 or len(following) != 3
+                    or set(following) != {"$apply", "$orderby", "$skip"}
+                    or following["$apply"] != expression
+                    or following["$orderby"] != ",".join(ordered_fields)
+                    or following["$skip"] != str(len(rows))):
+                raise NspError("Aggregation returned an unsafe or inconsistent paging continuation")
+            paged = True
+            params = following
+        raise NspError("Aggregation exceeded the page limit; narrow the scope")
 
     async def scan(self, path: str, *, base_filter: str, select: str, max_items: int,
                    key: str = "Id") -> ScanResult:
@@ -614,6 +663,9 @@ def tool_error(exc: Exception) -> dict[str, Any]:
         message = str(exc)
         match = re.search(r'"message"\s*:\s*"([^"]*)"', message)
         hint = exc.hint or ERROR_HINTS.get(code or 0, "Request to NoSpamProxy failed; retry later or narrow the query.")
+        if message.startswith("Aggregation paging ") or message.startswith("Aggregation exceeded"):
+            hint = ("Narrow the time range or grouping and retry. Offset pages and the independent "
+                    "count are not a database snapshot; changing data may make them inconsistent.")
         if isinstance(exc.__cause__, httpx.ReadTimeout):
             hint = ("The API read timed out. Narrow the time range and filters; for Urls/UniqueUrls "
                     "query URL instances, messages and UrlVisits separately instead of broad $expand. "
@@ -786,7 +838,8 @@ def groupby_expression(fields: list[str], filter_expression: str | None = None,
 
 
 async def grouped(path: str, fields: list[str], filter_expression: str | None = None,
-                  aggregates: list[str] | None = None) -> list[dict[str, Any]]:
+                  aggregates: list[str] | None = None, *,
+                  ordered_paging: bool = False) -> list[dict[str, Any]]:
     """Try rich then simple aggregates on query, server or transport errors.
     Remember a working simpler variant briefly, without caching data or filter values."""
     variants = aggregates or ["$count as n"]
@@ -801,7 +854,9 @@ async def grouped(path: str, fields: list[str], filter_expression: str | None = 
         try:
             rows = await CLIENT.apply(
                 path, groupby_expression(fields, filter_expression, aggregate),
-                retry_limit=0 if index + 1 < len(variants) else None)
+                retry_limit=0 if index + 1 < len(variants) else None,
+                ordered_fields=fields if ordered_paging else None,
+                count_filter=filter_expression if ordered_paging else None)
         except NspError as exc:
             last = exc
             transport_failure = isinstance(exc.__cause__, httpx.TransportError)
@@ -3043,7 +3098,7 @@ async def get_message_statistics(
     end_utc: str | None = None,
 ) -> dict[str, Any]:
     """Exact message counts and total size grouped by one or more fields, computed
-    server-side in a single request (independent of mail volume).
+    server-side with ordered paging when needed.
 
     Examples: group_by=["Status"]; ["RuleName","Status"]; ["Sender"] with
     status="PermanentlyBlocked" for the top blocked senders; ["TlsProtocol"]
@@ -3053,6 +3108,9 @@ async def get_message_statistics(
     end_utc fixes the exclusive period end for adjacent comparison periods.
     TlsProtocol describes the SMTP connection receiving the message, not
     the outbound SMTP hop to the external recipient.
+    Paged results are checked against an independent count; they are not a
+    database snapshot. Duplicates, mismatches and more than 10000 groups
+    produce an error rather than partial totals. Narrow the period if needed.
     """
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     top = check_range("top", top, 1, 500)
@@ -3069,7 +3127,8 @@ async def get_message_statistics(
     if direction is not None:
         filters.append(direction_filter(direction))
     rows = await grouped(SUMMARIES, fields, " and ".join(filters),
-                         ["$count as n,Size with sum as total_size_bytes", "$count as n"])
+                         ["$count as n,Size with sum as total_size_bytes", "$count as n"],
+                         ordered_paging=True)
     rows.sort(key=lambda r: -int(r.get("n") or 0))
     total = sum(int(r.get("n") or 0) for r in rows)
     return {

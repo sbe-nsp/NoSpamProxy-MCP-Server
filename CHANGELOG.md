@@ -5,6 +5,32 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.12 – 2026-12-15 12:58 UTC
+
+- `get_message_statistics` verarbeitet servergesteuerte Aggregationsseiten
+  mit Sortierung nach allen Gruppierungsfeldern. Vor der Berechnung von
+  Summen und Prozenten wird bei mehrseitigen Ergebnissen die Gruppensumme
+  mit einer unabhängig abgefragten Nachrichtenanzahl verglichen.
+- Fortsetzungen sind auf den erwarteten HTTPS-Ursprung, EntitySet-Pfad,
+  unveränderte Abfrage und den nächsten Offset beschränkt. Ungültige Seiten,
+  doppelte Gruppen, abweichende Gesamtzahlen sowie mehr als 10.000 Gruppen
+  oder 32 Seiten führen zu einem Fehler statt zu unvollständigen Ergebnissen.
+  Separate Abfragen bilden keinen Datenbank-Snapshot; ein bestandener
+  Zählvergleich beweist keine unveränderte Datenlage.
+- Andere Aggregationen und `query_message_tracking` folgen serverseitigen
+  Aggregationsfortsetzungen weiterhin nicht automatisch.
+- Kompatibilität: 31 Tools, `.env` und Abhängigkeiten unverändert. Server
+  neu starten, Tool-Liste und OpenWebUI-Wissensbasis aktualisieren.
+- Validierung: Mocktests für mehrseitige Ergebnisse, Prozentwerte,
+  fehlerhafte Fortsetzungen, doppelte Gruppen und abweichende Zählungen.
+  Live wurde eine mehrseitige Senderstatistik eines einstündigen Zeitraums
+  mit einer unabhängigen Zählung abgeglichen; Status-, TLS-, Richtungs- und
+  Regelgruppierungen wurden ebenfalls geprüft. Bei einem längeren Live-Zeitraum
+  traten trotz Sortierung doppelte Gruppen auf; diese bleiben ein Fehler.
+  Die HTTP-400-Ursachen aus dem Diagnose-Log konnten ohne konkrete Filter
+  und API-Fehlermeldungen nicht bestimmt werden. Ein Timeout ist weiterhin
+  kein Nachweis für fehlende Treffer.
+
 ## v0.1.11 – 2026-12-14 15:19 UTC
 
 - MIME-Typen und zugehörige Nachrichtenstatus entstehen bei

@@ -1,7 +1,7 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.11
-**Dokumentationsstand:** 14.12.2026
+**Version:** v0.1.12
+**Dokumentationsstand:** 15.12.2026
 
 ## 1. Zweck und Grenzen
 
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.11). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.12). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.11 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.12 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -206,6 +206,16 @@ Ein fester Zeitraum verhindert keine Verschiebung durch spätere Einträge
 oder Löschungen. Ohne `apply_page` bleibt `$apply` ungeändert und `skip`
 wird nicht angewendet. Servergesteuerte `@odata.nextLink`-Seiten sind in
 diesem Modus nicht unterstützt und werden als Fehler gemeldet.
+
+`get_message_statistics` verarbeitet dagegen servergesteuerte Seiten
+automatisch mit Sortierung nach allen Gruppierungsfeldern. Es prüft die
+Fortsetzungen und gleicht die Gruppensumme bei mehrseitigen Ergebnissen mit
+einer unabhängigen Nachrichtenanzahl ab. Doppelte Gruppen, abweichende
+Zählungen, mehr als 10.000 Gruppen oder 32 Seiten führen zu einem Fehler;
+dann Zeitraum oder Gruppierung eingrenzen. Die Sortierung verhindert nicht
+alle Seitenverschiebungen. Auch ein erfolgreicher Zählvergleich ist kein
+Datenbank-Snapshot und garantiert keine unveränderten Gruppenzuordnungen.
+Weitere Aggregationen folgen servergesteuerten Seiten nicht automatisch.
 
 Für Sandbox-Wartezeiten ist eine temporäre Ablehnung allein kein Sandbox-
 Beleg; dafür die zugehörige `SandboxAnalysis`-Operation prüfen.
@@ -738,6 +748,11 @@ v0.1.11 wurde mit Mocktests und Live-Abfragen für MIME-Gruppen zweier
 aufeinanderfolgender Sieben-Tage-Zeiträume, Recall-Zähler und einen
 URL-Timeout geprüft. Die Live-Recall-Zählung war erfolgreich; ein
 HTTP-500-Fehler wurde dafür mit Mocks geprüft.
+v0.1.12 wurde mit Mocktests und einem Live-Abgleich einer mehrseitigen
+Senderstatistik mit einer unabhängigen Zählung geprüft. Bei einem längeren
+Live-Zeitraum wurden trotz Sortierung doppelte Gruppen erkannt und die
+Auswertung abgebrochen. Status-, TLS-, Richtungs- und Regelgruppierungen
+wurden ebenfalls live getestet.
 Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
 Netzwerk-/Berechtigungseinstellungen können das Verhalten beeinflussen.

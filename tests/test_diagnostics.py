@@ -1283,6 +1283,84 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(self.server.NspError, "server-driven paging"):
             await self.server.CLIENT.apply(f"{self.server.TRACKING}/Attachments", "groupby((MimeType))")
 
+    async def test_statistics_collects_all_ordered_pages_before_percentages(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            if "$count" in request.url.params:
+                return httpx.Response(200, json={"@odata.count": 6})
+            self.assertEqual(request.url.params["$orderby"], "Sender")
+            if "$skip" not in request.url.params:
+                link = str(request.url.copy_merge_params({"$skip": "2"}))
+                return httpx.Response(200, json={"value": [
+                    {"Sender": "a", "n": 2}, {"Sender": "b", "n": 1}],
+                    "@odata.nextLink": link})
+            return httpx.Response(200, json={"value": [{"Sender": "c", "n": 3}]})
+
+        await self.transport(handler)
+        async with Client(self.server.mcp) as client:
+            data = (await client.call_tool("get_message_statistics", {
+                "group_by": ["Sender"], "top": 2})).structured_content
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(data["total_messages"], 6)
+        self.assertEqual(data["group_count"], 3)
+        self.assertTrue(data["truncated"])
+        self.assertEqual([item["percentage"] for item in data["groups"]], [50.0, 33.33])
+
+    async def test_paged_statistics_rejects_mismatched_independent_count(self):
+        def handler(request):
+            if "$count" in request.url.params:
+                return httpx.Response(200, json={"@odata.count": 9})
+            if "$skip" in request.url.params:
+                return httpx.Response(200, json={"value": [{"Sender": "b", "n": 2}]})
+            return httpx.Response(200, json={
+                "value": [{"Sender": "a", "n": 1}],
+                "@odata.nextLink": str(request.url.copy_merge_params({"$skip": "1"}))})
+
+        await self.transport(handler)
+        async with Client(self.server.mcp) as client:
+            data = (await client.call_tool("get_message_statistics", {"group_by": ["Sender"]})).structured_content
+        self.assertEqual(data["status"], "error")
+        self.assertNotIn("total_messages", data)
+
+    async def test_ordered_aggregation_rejects_group_limit(self):
+        await self.transport(lambda request: httpx.Response(200, json={
+            "value": [{"Sender": str(i), "n": 1} for i in range(10001)]}))
+        with self.assertRaisesRegex(self.server.NspError, "10000 groups"):
+            await self.server.CLIENT.apply(
+                self.server.SUMMARIES, "groupby((Sender))", ordered_fields=["Sender"])
+
+    async def test_ordered_aggregation_rejects_bad_continuations_and_duplicate_groups(self):
+        expression = "groupby((Sender),aggregate($count as n))"
+        path = self.server.SUMMARIES
+
+        for scenario in ("host", "path", "query", "skip", "duplicate", "empty", "bad_count"):
+            with self.subTest(scenario=scenario):
+                def handler(request):
+                    if "$skip" in request.url.params:
+                        page = [] if scenario == "empty" else [
+                            {"Sender": "a", "n": 1} if scenario == "duplicate"
+                            else {"Sender": "b", "n": True}]
+                        link = str(request.url.copy_merge_params({"$skip": "2"}))
+                        return httpx.Response(200, json={"value": page, "@odata.nextLink": link})
+                    url = request.url.copy_merge_params({"$skip": "1"})
+                    if scenario == "host":
+                        url = url.copy_with(host="other.example")
+                    elif scenario == "path":
+                        url = url.copy_with(path="/other")
+                    elif scenario == "query":
+                        url = url.copy_merge_params({"$orderby": "Status"})
+                    elif scenario == "skip":
+                        url = url.copy_merge_params({"$skip": "2"})
+                    return httpx.Response(200, json={"value": [{"Sender": "a", "n": 1}],
+                                                     "@odata.nextLink": str(url)})
+
+                await self.transport(handler)
+                with self.assertRaises(self.server.NspError):
+                    await self.server.CLIENT.apply(path, expression, ordered_fields=["Sender"])
+                await self.server.CLIENT.close()
+
     async def test_mime_scan_fallback_uses_qualified_exclusive_bounds(self):
         scan = AsyncMock(return_value=self.server.ScanResult(items=[]))
         with patch.object(self.server, "grouped", AsyncMock(side_effect=self.server.NspError("unsupported"))), \
@@ -1396,6 +1474,9 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
         def handler(request):
             requests.append(request)
+            if request.url.params.get("$orderby") == "WasReceivedFromRelayServer,TlsProtocol":
+                return httpx.Response(200, json={"value": [
+                    {"WasReceivedFromRelayServer": False, "TlsProtocol": "Tls12", "n": 3}]})
             return httpx.Response(200, json={"value": [{"Status": "Success", "n": 3}]})
 
         await self.transport(handler)

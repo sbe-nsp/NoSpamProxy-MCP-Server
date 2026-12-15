@@ -1,6 +1,6 @@
 # NoSpamProxy MCP – Wissensbasis für OpenWebUI
 
-**Dokumentversion:** 10 · **Stand:** 2026-12-14 15:19 UTC · **Servercode:** v0.1.11
+**Dokumentversion:** 11 · **Stand:** 2026-12-15 12:58 UTC · **Servercode:** v0.1.12
 
 **Quelle:** Repository-Code und Projektdokumentation. Für dieses Dokument
 wurden keine Live-Metadaten oder Produktionsdatensätze abgerufen.
@@ -60,7 +60,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 - Die API-Pfade im Servercode sind `/api/message-tracking` und `/odata/v4`.
   Die tatsächliche Basis-URL kommt aus `NSP_BASE_URL`; sie ist nicht in
   dieser Wissensbasis festgelegt.
-- Die Versionskennung `v0.1.11` bezeichnet den MCP-Server. Eine vom
+- Die Versionskennung `v0.1.12` bezeichnet den MCP-Server. Eine vom
   `ApiVersion`-Singleton gelieferte NoSpamProxy-Version wurde hier nicht
   ermittelt.
 - Bereits aus aktuellen Toolbeschreibungen oder erfolgreichen Antworten
@@ -220,8 +220,13 @@ Portal verfügbar ist, muss über Metadaten und Berechtigungen geprüft werden.
   Gruppierungsschlüsseln setzen. `next_skip` bis `has_more=false` folgen;
   `total_rows` ist unbekannt und die 32.000-Zeichen-Grenze kann Seiten
   verkürzen. Sich ändernde Daten können Offset-Seiten verschieben.
-  Serverseitige `@odata.nextLink`-Fortsetzungen bei Aggregationen werden
-  nicht stillschweigend ignoriert, sondern als Fehler gemeldet.
+  Serverseitige `@odata.nextLink`-Fortsetzungen bei allgemeinen Aggregationen
+  werden als Fehler gemeldet. `get_message_statistics` folgt dagegen
+  sortierten Seiten, prüft doppelte Gruppen und gleicht mehrseitige
+  Gruppensummen mit einer separaten Zählung ab. Bei Abweichungen,
+  über 10.000 Gruppen oder 32 Seiten wird abgebrochen: Zeitraum oder
+  Gruppierung eingrenzen. Auch ein bestandener Vergleich ist kein Snapshot;
+  Verschiebungen können Gruppenzuordnungen verändern.
 - Für die Dauer von temporärer Sandbox-Ablehnung bis Annahme echte
   `SandboxAnalysis`-Belege verwenden. Eine gleiche `MessageId` allein
   garantiert keine eindeutige Verknüpfung oder vollständige Wiederholungsfolge.
@@ -378,7 +383,7 @@ hinzugefügt. MCP-Server und API-Verhalten unverändert; kein neuer Serverbuild.
 ## Quellenstatus und Aktualisierung
 
 Diese Wissensbasis wurde aus `mcp-server.py`, `docs/BETRIEB.md`,
-`README.md` und `AGENTS.md` zusammengestellt und für v0.1.11 aktualisiert.
+`README.md` und `AGENTS.md` zusammengestellt und für v0.1.12 aktualisiert.
 Die EntitySet-Liste ist die im Servercode freigegebene Liste; Feldlisten
 und Navigationen sind Beispiele aus den im Code verwendeten Abfragen und
 Toolbeschreibungen. Das Aggregations-Paging wurde exemplarisch an einem
