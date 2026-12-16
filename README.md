@@ -2,7 +2,7 @@
 
 Der Server stellt NoSpamProxy-Konfiguration und Nachrichtenverfolgung über
 [FastMCP](https://gofastmcp.com/) als MCP-Tools bereit, beispielsweise für
-OpenWebUI. Aktuelle Version: **v0.1.13**, Build **20261216.1**;
+OpenWebUI. Aktuelle Version: **v0.1.14**, Build **20261216.2**;
 Dokumentationsstand: 16.12.2026.
 
 ## Voraussetzungen

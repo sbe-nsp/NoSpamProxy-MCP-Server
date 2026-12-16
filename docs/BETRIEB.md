@@ -1,6 +1,6 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.13
+**Version:** v0.1.14
 **Dokumentationsstand:** 16.12.2026
 
 ## 1. Zweck und Grenzen
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.13). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.14). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.13 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.14 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -178,7 +178,7 @@ Die folgende Tabelle ordnet alle 31 Tools ein.
 | `run_nospamproxy_health_check` | Issues, Tenant, Lizenz, DNS, Domains, Zertifikate und Mailfluss |
 | `analyze_rule_usage` | Regelanwendung im Zeitraum; Aggregation, Belege und Scan-Rückfall |
 | `get_message_statistics` | Gruppenstatistik für unterstützte Nachrichtenfelder, optional nach Richtung gefiltert |
-| `get_blocking_reasons` | Aggregierte Filter-/Aktionsereignisse für Blockierungsanalysen |
+| `get_blocking_reasons` | Aggregierte Filter-/Aktionsereignisse mit Ereignisanteilen, keine eindeutige Kausalzuordnung |
 | `get_traffic_statistics` | Verkehrsstatistik aus User-/Domain-Statistik |
 | `get_url_threat_overview` | URL-Risiken; optional `hours_back` nach `LastSeenOn`, keine zeitgebundenen Besuchszähler |
 | `get_tenant_overview` | Tenant-/Lizenzübersicht und Objektzahlen |
@@ -615,6 +615,22 @@ ergänzt `forbidden_permission_hints`, optionale Quellen behalten den
 Hinweis bei `not_permitted`. Keine Claims oder Metadateninhalte im
 datensparsamen Diagnose-JSONL.
 
+### 6.7 Blockierungsgründe und Prozentanteile
+
+`get_blocking_reasons` ergänzt je Filter den Anteil an allen ausgewerteten
+SCL-Filterereignissen (`share_of_scoring_filter_hits_percent`) sowie die
+Gesamtsumme (`scoring_filter_hit_total`). Für Nicht-Pass-Aktionen gelten
+entsprechend `share_of_non_pass_action_events_percent` und
+`non_pass_action_event_total`. Die Anteile beziehen sich jeweils auf alle
+aggregierten Gruppen, auch wenn `top` nur einen Ausschnitt zurückgibt.
+
+Diese Prozente sind Ereignisanteile, keine Prozente eindeutiger Nachrichten.
+Mehrere Filter und Aktionen können zu derselben blockierten Nachricht gehören;
+Treffer belegen daher weder einen alleinigen noch einen kausalen Ablehnungsgrund.
+Sie nicht als „Anteil aller geblockten E-Mails“ oder als eindeutige
+Engine-Verantwortung darstellen. `only_blocked=true` begrenzt die betrachteten
+Ereignisse auf Nachrichten mit Status `PermanentlyBlocked`.
+
 ## 7. MIME-Auswertung für einen 14-Tage-PoC
 
 Beispielparameter:
@@ -760,8 +776,16 @@ Live-Zeitraum wurden trotz Sortierung doppelte Gruppen erkannt und die
 Auswertung abgebrochen. Status-, TLS-, Richtungs- und Regelgruppierungen
 wurden ebenfalls live getestet.
 v0.1.13 wurde mit Mocktests einschließlich des Top-N-Lookahead und der
-unabhängigen Gesamtzählung geprüft. Ein Live-Portaltest der Sortierung nach
-Aggregat-Alias `n` wurde nicht durchgeführt.
+unabhängigen Gesamtzählung geprüft.
+v0.1.14 ergänzt Ereignisanteile für Blockierungsgründe und wurde mit Mocktests
+sowie Live-Abfragen für benachbarte Sieben-Tage-Zeiträume geprüft. Die Live-
+Top-20-Sendergruppierung wurde nach Anzahl absteigend zurückgegeben; Status-,
+Richtungs-/TLS-, Recall-, Blockierungs- und MIME-Aggregationen waren
+erfolgreich. Zwei Sandbox-Seiten mit je 50 geprüften Operationen hatten weitere
+Seiten; dies war kein vollständiger Sandbox-Scan. Der URL-Überblick war
+erreichbar, ist aber wegen `LastSeenOn` und Lebenszeitzählern kein Nachweis
+für blockierte Links im Nachrichtenzeitraum. Separate Live-Abfragen bilden
+keinen Snapshot und können sich während des Laufs verändern.
 Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
 Netzwerk-/Berechtigungseinstellungen können das Verhalten beeinflussen.

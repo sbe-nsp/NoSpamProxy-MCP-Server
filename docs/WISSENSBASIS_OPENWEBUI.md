@@ -1,9 +1,9 @@
 # NoSpamProxy MCP – Wissensbasis für OpenWebUI
 
-**Dokumentversion:** 12 · **Stand:** 2026-12-16 09:53 UTC · **Servercode:** v0.1.13
+**Dokumentversion:** 13 · **Stand:** 2026-12-16 10:05 UTC · **Servercode:** v0.1.14
 
-**Quelle:** Repository-Code und Projektdokumentation. Für dieses Dokument
-wurden keine Live-Metadaten oder Produktionsdatensätze abgerufen.
+**Quelle:** Repository-Code und Projektdokumentation. Dieses Dokument enthält
+keine Live-Metadaten oder Produktionsdatensätze.
 
 ## Zweck und analytischer Spielraum
 
@@ -60,7 +60,7 @@ liefern. Ein Prompt allein garantiert keine maximale Laufzeit.
 - Die API-Pfade im Servercode sind `/api/message-tracking` und `/odata/v4`.
   Die tatsächliche Basis-URL kommt aus `NSP_BASE_URL`; sie ist nicht in
   dieser Wissensbasis festgelegt.
-- Die Versionskennung `v0.1.13` bezeichnet den MCP-Server. Eine vom
+- Die Versionskennung `v0.1.14` bezeichnet den MCP-Server. Eine vom
   `ApiVersion`-Singleton gelieferte NoSpamProxy-Version wurde hier nicht
   ermittelt.
 - Bereits aus aktuellen Toolbeschreibungen oder erfolgreichen Antworten
@@ -130,6 +130,11 @@ Richtungen berücksichtigt.
   MIME-Typ und Status der übergeordneten Nachricht, keine individuellen
   Anhangsurteile. Für Top 10 nach `attachment_count` sortieren und
   `status`/`limitations` prüfen.
+- `get_blocking_reasons` liefert Prozentanteile von Filter- bzw.
+  Nicht-Pass-Aktionsereignissen an den jeweiligen Gesamtereignissen.
+  `top` kürzt nur die angezeigten Gruppen, nicht den Nenner. Diese Anteile
+  zählen weder eindeutige blockierte Nachrichten noch belegen sie eine
+  alleinige oder kausale Ursache der Ablehnung.
 - Sandbox-Funde seitenweise mit `get_sandbox_analyses(only_detections=true)`
   prüfen. Ein `MalwareScan` ist nicht automatisch ein Sandbox-Fund. Treffer
   von Filtern oder Aktionen sind nicht automatisch eindeutige blockierte
@@ -385,7 +390,7 @@ hinzugefügt. MCP-Server und API-Verhalten unverändert; kein neuer Serverbuild.
 ## Quellenstatus und Aktualisierung
 
 Diese Wissensbasis wurde aus `mcp-server.py`, `docs/BETRIEB.md`,
-`README.md` und `AGENTS.md` zusammengestellt und für v0.1.13 aktualisiert.
+`README.md` und `AGENTS.md` zusammengestellt und für v0.1.14 aktualisiert.
 Die EntitySet-Liste ist die im Servercode freigegebene Liste; Feldlisten
 und Navigationen sind Beispiele aus den im Code verwendeten Abfragen und
 Toolbeschreibungen. Das Aggregations-Paging wurde exemplarisch an einem

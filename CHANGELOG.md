@@ -5,6 +5,34 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.14 – 2026-12-16 10:05 UTC
+
+- `get_blocking_reasons` ergänzt pro Filter den Prozentanteil an allen
+  ausgewerteten SCL-Filterereignissen und pro Nicht-Pass-Aktion den Anteil an
+  allen Nicht-Pass-Aktionsereignissen. Die jeweiligen Gesamtsummen bleiben
+  auch bei begrenzter `top`-Ausgabe vollständig.
+- Die Toolantwort und Dokumentation stellen ausdrücklich klar: Ereignisanteile
+  sind keine Anteile eindeutiger blockierter Nachrichten; Filtertreffer und
+  Aktionen belegen keine alleinige oder kausale Ursache der Ablehnung.
+- Kompatibilität: 31 Tools, Parameter, `.env` und Installationsschritte
+  unverändert. `get_blocking_reasons` erhält vier additive Felder:
+  `scoring_filter_hit_total`, `non_pass_action_event_total` und die
+  Prozentfelder `share_of_scoring_filter_hits_percent` sowie
+  `share_of_non_pass_action_events_percent`. Server neu starten und
+  Toolbeschreibung sowie OpenWebUI-Wissensbasis aktualisieren.
+- Validierung: fokussierter Mocktest für Prozentnenner trotz `top`-Kürzung
+  und Ereignis-/Kausalitätsgrenzen; vollständige Testsuite mit 118 Tests
+  bestanden, Python-Syntaxprüfung erfolgreich. Live v0.1.13 geprüft:
+  `$orderby=n desc` wurde für
+  Top-20-Sendergruppierungen akzeptiert und die Ergebnisse waren absteigend
+  sortiert; Status-, eingehende/ausgehende TLS-, Recall-, Blockierungs- und
+  MIME-Abfragen für angrenzende Sieben-Tage-Zeiträume waren erfolgreich.
+  Zwei Sandbox-Seiten mit je 50 geprüften Operationen hatten weitere Seiten
+  und waren keine vollständige Fundsuche. Die URL-Übersicht ist keine
+  zeitbezogene Liste geblockter Links. Separate Live-Abfragen bilden keinen
+  Snapshot; dabei beobachtete Zählabweichungen sind daher keine
+  widersprüchlichen Snapshot-Messungen.
+
 ## v0.1.13 – 2026-12-16 09:53 UTC
 
 - `get_message_statistics` sortiert Gruppen serverseitig nach Anzahl

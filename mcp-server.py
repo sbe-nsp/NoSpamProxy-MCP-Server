@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.13", "event": event}
+              "schema_version": 2, "server_version": "v0.1.14", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -2540,10 +2540,28 @@ async def blocking_reasons(since_value: str, top: int, only_blocked: bool = True
     )
     filters = sorted(({"filter": r.get("Name"), "hits": r.get("n"), "scl_sum": r.get("scl_sum")}
                       for r in filter_rows), key=lambda r: -(r["hits"] or 0))
+    non_pass_rows = [r for r in action_rows if r.get("Decision") not in (None, "None")]
     actions = sorted(({"action": r.get("Name"), "decision": r.get("Decision"), "hits": r.get("n")}
-                      for r in action_rows if r.get("Decision") not in (None, "None")),
+                      for r in non_pass_rows),
                      key=lambda r: -(r["hits"] or 0))
-    return {"scoring_filters": filters[:top], "non_pass_actions": actions[:top]}
+    filter_hit_total = sum(int(r.get("n") or 0) for r in filter_rows)
+    action_hit_total = sum(int(r.get("n") or 0) for r in non_pass_rows)
+    for row in filters:
+        row["share_of_scoring_filter_hits_percent"] = (
+            round(int(row["hits"] or 0) / filter_hit_total * 100, 2) if filter_hit_total else 0.0)
+    for row in actions:
+        row["share_of_non_pass_action_events_percent"] = (
+            round(int(row["hits"] or 0) / action_hit_total * 100, 2) if action_hit_total else 0.0)
+    return {
+        "scoring_filters": filters[:top],
+        "scoring_filter_hit_total": filter_hit_total,
+        "non_pass_actions": actions[:top],
+        "non_pass_action_event_total": action_hit_total,
+        "interpretation_hints": [
+            "Percentages are shares of filter/action events, not shares of unique blocked messages.",
+            "Filter hits and non-Pass actions can co-occur; neither alone proves causal attribution for a rejection.",
+        ],
+    }
 
 
 @tool
@@ -3248,8 +3266,10 @@ async def get_message_statistics(
 @tool
 async def get_blocking_reasons(hours_back: int = 24, only_blocked: bool = True, top: int = 15,
                                end_utc: str | None = None) -> dict[str, Any]:
-    """Top filters (hits and summed SCL) and non-Pass action decisions for a period,
-    aggregated server-side. only_blocked=true limits to permanently blocked messages.
+    """Top filters (hits, summed SCL and share of scoring-filter hits) and
+    non-Pass action decisions (event count and share) for a period, aggregated
+    server-side. Percentages are event shares, not shares of unique blocked
+    messages or causal attribution. only_blocked=true limits to permanently blocked messages.
     malwareScan is antivirus, NOT sandbox evidence. Sandbox findings require
     SandboxAnalysis operation data; action counts do not identify infected files.
     end_utc fixes the exclusive period end for adjacent comparison periods.

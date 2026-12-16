@@ -1511,6 +1511,33 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.server.CLIENT.http = httpx.AsyncClient(
             base_url="https://private-host.example", transport=httpx.MockTransport(handler))
 
+    async def test_blocking_reason_percentages_are_event_shares_not_message_attribution(self):
+        def handler(request):
+            if request.url.path.endswith("/Filters"):
+                return httpx.Response(200, json={"value": [
+                    {"Name": "Filter A", "n": 3, "scl_sum": 6},
+                    {"Name": "Filter B", "n": 1, "scl_sum": 2},
+                ]})
+            return httpx.Response(200, json={"value": [
+                {"Name": "Reject", "Decision": "Reject", "n": 3},
+                {"Name": "Quarantine", "Decision": "Quarantine", "n": 1},
+                {"Name": "None", "Decision": "None", "n": 10},
+            ]})
+
+        await self.transport(handler)
+        async with Client(self.server.mcp) as client:
+            data = (await client.call_tool("get_blocking_reasons", {"top": 1})).structured_content
+
+        self.assertEqual(data["scoring_filter_hit_total"], 4)
+        self.assertEqual(len(data["scoring_filters"]), 1)
+        self.assertEqual(data["scoring_filters"][0]["share_of_scoring_filter_hits_percent"], 75.0)
+        self.assertEqual(data["non_pass_action_event_total"], 4)
+        self.assertEqual(len(data["non_pass_actions"]), 1)
+        self.assertEqual(data["non_pass_actions"][0]["share_of_non_pass_action_events_percent"], 75.0)
+        self.assertTrue(any("not shares of unique blocked messages" in hint
+                            for hint in data["interpretation_hints"]))
+        self.assertTrue(any("causal attribution" in hint for hint in data["interpretation_hints"]))
+
     async def test_message_direction_search_count_and_recipient_fallback(self):
         requests = []
 
