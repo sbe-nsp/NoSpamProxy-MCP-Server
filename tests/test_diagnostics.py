@@ -1167,8 +1167,8 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(requests), 2)
 
     async def test_adjacent_reporting_windows_use_exclusive_end(self):
-        grouped = AsyncMock(return_value=[])
-        with patch.object(self.server, "grouped", grouped):
+        grouped_top = AsyncMock(return_value=([], False))
+        with patch.object(self.server, "grouped_top", grouped_top):
             async with Client(self.server.mcp) as client:
                 current = (await client.call_tool("get_message_statistics", {
                     "group_by": ["Status"], "hours_back": 336,
@@ -1185,7 +1185,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current["period_end_utc"], "2026-12-14T11:00:00.000Z")
         self.assertEqual(previous["period_end_utc"], current["period_start_utc"])
         self.assertEqual(previous["period_start_utc"], "2026-11-16T11:00:00.000Z")
-        self.assertIn("Sent lt 2026-12-14T11:00:00.000Z", grouped.call_args_list[0].args[2])
+        self.assertIn("Sent lt 2026-12-14T11:00:00.000Z", grouped_top.call_args_list[0].args[2])
         self.assertEqual(invalid["status"], "error")
 
     async def test_mime_status_breakdown_counts_attachments_per_parent_status(self):
@@ -1283,46 +1283,121 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(self.server.NspError, "server-driven paging"):
             await self.server.CLIENT.apply(f"{self.server.TRACKING}/Attachments", "groupby((MimeType))")
 
-    async def test_statistics_collects_all_ordered_pages_before_percentages(self):
+    async def test_statistics_uses_ranked_top_groups_and_independent_total(self):
         requests = []
 
         def handler(request):
             requests.append(request)
             if "$count" in request.url.params:
-                return httpx.Response(200, json={"@odata.count": 6})
-            self.assertEqual(request.url.params["$orderby"], "Sender")
-            if "$skip" not in request.url.params:
-                link = str(request.url.copy_merge_params({"$skip": "2"}))
-                return httpx.Response(200, json={"value": [
-                    {"Sender": "a", "n": 2}, {"Sender": "b", "n": 1}],
-                    "@odata.nextLink": link})
-            return httpx.Response(200, json={"value": [{"Sender": "c", "n": 3}]})
+                return httpx.Response(200, json={"@odata.count": 10})
+            self.assertEqual(request.url.params["$orderby"], "n desc,Sender")
+            self.assertEqual(request.url.params["$top"], "3")
+            return httpx.Response(200, json={"value": [
+                {"Sender": "largest", "n": 3},
+                {"Sender": "second", "n": 2},
+                {"Sender": "third", "n": 1},
+            ]})
 
         await self.transport(handler)
         async with Client(self.server.mcp) as client:
             data = (await client.call_tool("get_message_statistics", {
                 "group_by": ["Sender"], "top": 2})).structured_content
-        self.assertEqual(len(requests), 3)
-        self.assertEqual(data["total_messages"], 6)
-        self.assertEqual(data["group_count"], 3)
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(data["total_messages"], 10)
+        self.assertIsNone(data["group_count"])
+        self.assertEqual(data["group_count_lower_bound"], 3)
         self.assertTrue(data["truncated"])
-        self.assertEqual([item["percentage"] for item in data["groups"]], [50.0, 33.33])
+        self.assertEqual([item["count"] for item in data["groups"]], [3, 2])
+        self.assertEqual([item["percentage"] for item in data["groups"]], [30.0, 20.0])
 
-    async def test_paged_statistics_rejects_mismatched_independent_count(self):
+    async def test_statistics_does_not_count_when_all_groups_fit(self):
+        calls = []
+
         def handler(request):
-            if "$count" in request.url.params:
-                return httpx.Response(200, json={"@odata.count": 9})
-            if "$skip" in request.url.params:
-                return httpx.Response(200, json={"value": [{"Sender": "b", "n": 2}]})
-            return httpx.Response(200, json={
-                "value": [{"Sender": "a", "n": 1}],
-                "@odata.nextLink": str(request.url.copy_merge_params({"$skip": "1"}))})
+            calls.append(request)
+            return httpx.Response(200, json={"value": [{"Status": "Success", "n": 4}]})
 
         await self.transport(handler)
         async with Client(self.server.mcp) as client:
-            data = (await client.call_tool("get_message_statistics", {"group_by": ["Sender"]})).structured_content
+            data = (await client.call_tool("get_message_statistics", {"group_by": ["Status"]})).structured_content
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(data["total_messages"], 4)
+        self.assertEqual(data["group_count"], 1)
+        self.assertFalse(data["truncated"])
+
+    async def test_statistics_rejects_invalid_ranked_group_rows(self):
+        for row in ({"Status": "Success", "n": True}, {"n": 1}):
+            with self.subTest(row=row):
+                await self.transport(lambda request: httpx.Response(200, json={"value": [row]}))
+                async with Client(self.server.mcp) as client:
+                    data = (await client.call_tool("get_message_statistics", {
+                        "group_by": ["Status"]})).structured_content
+                self.assertEqual(data["status"], "error")
+                self.assertNotIn("total_messages", data)
+                await self.server.CLIENT.close()
+
+    async def test_statistics_uses_next_link_and_500_group_boundary_for_truncation(self):
+        for top, rows, has_next, expected_lower_bound in (
+            (2, [{"Status": str(i), "n": 1} for i in range(2)], True, 3),
+            (500, [{"Status": str(i), "n": 1} for i in range(500)], False, 500),
+        ):
+            with self.subTest(top=top):
+                requests = []
+
+                def handler(request):
+                    requests.append(request)
+                    if "$count" in request.url.params:
+                        return httpx.Response(200, json={
+                            "@odata.count": sum(row["n"] for row in rows) + int(has_next)})
+                    body = {"value": rows}
+                    if has_next:
+                        body["@odata.nextLink"] = "https://private-host.example/next"
+                    return httpx.Response(200, json=body)
+
+                await self.transport(handler)
+                async with Client(self.server.mcp) as client:
+                    data = (await client.call_tool("get_message_statistics", {
+                        "group_by": ["Status"], "top": top})).structured_content
+                self.assertEqual(data["group_count"], None)
+                self.assertEqual(data["group_count_lower_bound"], expected_lower_bound)
+                self.assertTrue(data["truncated"])
+                self.assertEqual(len(requests), 2)
+
+    async def test_statistics_does_not_return_top_groups_when_independent_count_fails(self):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            if "$count" in request.url.params:
+                return httpx.Response(500, json={"error": "count failed"})
+            return httpx.Response(200, json={"value": [
+                {"Sender": "first", "n": 5}, {"Sender": "second", "n": 4},
+                {"Sender": "third", "n": 3},
+            ]})
+
+        await self.transport(handler)
+        async with Client(self.server.mcp) as client:
+            data = (await client.call_tool("get_message_statistics", {
+                "group_by": ["Sender"], "top": 2})).structured_content
         self.assertEqual(data["status"], "error")
-        self.assertNotIn("total_messages", data)
+        self.assertNotIn("groups", data)
+        self.assertEqual(len(requests), 2)
+
+    async def test_statistics_rejects_top_groups_larger_than_independent_count(self):
+        def handler(request):
+            if "$count" in request.url.params:
+                return httpx.Response(200, json={"@odata.count": 5})
+            return httpx.Response(200, json={"value": [
+                {"Sender": "first", "n": 4}, {"Sender": "second", "n": 3},
+                {"Sender": "third", "n": 2},
+            ]})
+
+        await self.transport(handler)
+        async with Client(self.server.mcp) as client:
+            data = (await client.call_tool("get_message_statistics", {
+                "group_by": ["Sender"], "top": 2})).structured_content
+        self.assertEqual(data["error_code"], "aggregation_count_mismatch")
+        self.assertNotIn("groups", data)
 
     async def test_ordered_aggregation_rejects_group_limit(self):
         await self.transport(lambda request: httpx.Response(200, json={
@@ -1474,7 +1549,8 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
 
         def handler(request):
             requests.append(request)
-            if request.url.params.get("$orderby") == "WasReceivedFromRelayServer,TlsProtocol":
+            if "groupby((WasReceivedFromRelayServer,TlsProtocol)" in request.url.params.get("$apply", ""):
+                self.assertEqual(request.url.params["$orderby"], "n desc,WasReceivedFromRelayServer,TlsProtocol")
                 return httpx.Response(200, json={"value": [
                     {"WasReceivedFromRelayServer": False, "TlsProtocol": "Tls12", "n": 3}]})
             return httpx.Response(200, json={"value": [{"Status": "Success", "n": 3}]})

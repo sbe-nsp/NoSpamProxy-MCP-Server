@@ -1,7 +1,7 @@
 # NoSpamProxy MCP: Nutzung und Betrieb
 
-**Version:** v0.1.12
-**Dokumentationsstand:** 15.12.2026
+**Version:** v0.1.13
+**Dokumentationsstand:** 16.12.2026
 
 ## 1. Zweck und Grenzen
 
@@ -16,7 +16,7 @@ bestimmen, welche Daten verfügbar sind. Ein bekanntes Metadatenobjekt
 garantiert keinen Zugriff.
 
 `mcp-server.py` ist die einzige Serverversion im aktuellen Repository-Stand
-(v0.1.12). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
+(v0.1.13). Dieses Repository beginnt mit einem neuen Git-Verlauf; frühere
 Versionen sind im Changelog dokumentiert.
 
 ## 2. Einrichtung und Start unter Windows
@@ -95,7 +95,7 @@ Nach dem Start in OpenWebUI prüfen:
 
 > Rufe server_capabilities auf.
 
-v0.1.12 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
+v0.1.13 stellt 31 Tools bereit. Der Anzeigename der Verbindung in OpenWebUI,
 etwa `nsp-agent-v2`, muss nicht mit der tatsächlichen Build-Version übereinstimmen.
 Die Version steht im Diagnose-Log unter `server_version`.
 
@@ -207,15 +207,18 @@ oder Löschungen. Ohne `apply_page` bleibt `$apply` ungeändert und `skip`
 wird nicht angewendet. Servergesteuerte `@odata.nextLink`-Seiten sind in
 diesem Modus nicht unterstützt und werden als Fehler gemeldet.
 
-`get_message_statistics` verarbeitet dagegen servergesteuerte Seiten
-automatisch mit Sortierung nach allen Gruppierungsfeldern. Es prüft die
-Fortsetzungen und gleicht die Gruppensumme bei mehrseitigen Ergebnissen mit
-einer unabhängigen Nachrichtenanzahl ab. Doppelte Gruppen, abweichende
-Zählungen, mehr als 10.000 Gruppen oder 32 Seiten führen zu einem Fehler;
-dann Zeitraum oder Gruppierung eingrenzen. Die Sortierung verhindert nicht
-alle Seitenverschiebungen. Auch ein erfolgreicher Zählvergleich ist kein
-Datenbank-Snapshot und garantiert keine unveränderten Gruppenzuordnungen.
-Weitere Aggregationen folgen servergesteuerten Seiten nicht automatisch.
+`get_message_statistics` sortiert Gruppen serverseitig nach ihrer Anzahl
+(`n desc`) und lädt höchstens `top + 1` Gruppen als Lookahead. Es scannt
+dadurch nicht mehr alle Gruppen bis zur 10.000-Gruppen-Grenze. `top` begrenzt
+die zurückgegebenen Gruppen (1–500). Bei abgeschnittenen Ergebnissen stammt
+`total_messages` aus einer separaten Zählung, damit die Prozentwerte den
+gesamten gefilterten Bestand als Nenner nutzen. In diesem Fall ist
+`group_count=null`; `group_count_lower_bound` gibt eine bekannte Mindestzahl
+an Gruppen an. Bei `top=500` und 500 zurückgegebenen Gruppen wird vorsorglich
+als abgeschnitten markiert, weil kein Lookahead innerhalb der API-Grenze
+möglich ist. Die getrennte Gruppierung und Zählung bilden keinen Snapshot.
+Andere Aggregationen folgen servergesteuerten Seiten weiterhin nicht
+automatisch.
 
 Für Sandbox-Wartezeiten ist eine temporäre Ablehnung allein kein Sandbox-
 Beleg; dafür die zugehörige `SandboxAnalysis`-Operation prüfen.
@@ -497,7 +500,10 @@ geliefert.
 `$apply` auf `UrlVisits` wiederholt Lesetimeouts standardmäßig nicht.
 Die Abfrage zeitlich und fachlich eingrenzen; eine Wiederholung kann mit
 `retry_url_visits_timeout=true` und den konfigurierten `NSP_RETRIES`
-ausdrücklich aktiviert werden. Das gilt auch für `apply_page=true`.
+ausdrücklich aktiviert werden. Jeder Versuch kann bis zum konfigurierten
+Timeout (standardmäßig 30 Sekunden) dauern; bei zwei Retries kann die
+Abfrage also rund 90 Sekunden blockieren. Für breite Aggregationen die
+Option ausgeschaltet lassen. Das gilt auch für `apply_page=true`.
 `VisitedOn` ist der Besuchszeitpunkt, nicht `Sent` der Nachricht.
 Ein Timeout bedeutet nicht, dass keine Treffer existieren.
 
@@ -753,6 +759,9 @@ Senderstatistik mit einer unabhängigen Zählung geprüft. Bei einem längeren
 Live-Zeitraum wurden trotz Sortierung doppelte Gruppen erkannt und die
 Auswertung abgebrochen. Status-, TLS-, Richtungs- und Regelgruppierungen
 wurden ebenfalls live getestet.
+v0.1.13 wurde mit Mocktests einschließlich des Top-N-Lookahead und der
+unabhängigen Gesamtzählung geprüft. Ein Live-Portaltest der Sortierung nach
+Aggregat-Alias `n` wurde nicht durchgeführt.
 Mock-Tests ersetzen
 keinen produktiven API-Test. Exakte NSP- und Paketversionen sowie lokale
 Netzwerk-/Berechtigungseinstellungen können das Verhalten beeinflussen.

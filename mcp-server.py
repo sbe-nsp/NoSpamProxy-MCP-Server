@@ -182,7 +182,7 @@ CALL_DIAGNOSTICS: ContextVar[CallDiagnostics | None] = ContextVar("call_diagnost
 def diagnostic(event: str, **fields: Any) -> None:
     context = CALL_DIAGNOSTICS.get()
     record = {"timestamp_utc": datetime.now(timezone.utc).isoformat(),
-              "schema_version": 2, "server_version": "v0.1.12", "event": event}
+              "schema_version": 2, "server_version": "v0.1.13", "event": event}
     if context is not None:
         record.update(call_id=context.call_id, tool=context.tool)
     record.update(fields)
@@ -252,6 +252,18 @@ def diagnostic_error_code(exc: Exception) -> str:
     if isinstance(exc, NspError):
         if isinstance(exc.__cause__, httpx.TransportError):
             return "transport_error"
+        for prefix, code in (
+            ("Aggregation exceeded the limit of ", "aggregation_group_limit"),
+            ("Aggregation exceeded the page limit", "aggregation_page_limit"),
+            ("Aggregation paging repeated a group", "aggregation_duplicate_group"),
+            ("Aggregation paging does not match", "aggregation_count_mismatch"),
+            ("Top aggregation groups exceed", "aggregation_count_mismatch"),
+            ("Aggregation ignored the requested top limit", "aggregation_top_limit_ignored"),
+            ("Aggregation response omitted a grouping field", "aggregation_group_field_missing"),
+            ("Aggregation response contained an invalid group count", "aggregation_invalid_group_count"),
+        ):
+            if str(exc).startswith(prefix):
+                return code
         return "http_error" if exc.status_code is not None else "api_error"
     message = str(exc)
     for prefix, code in (
@@ -577,6 +589,34 @@ class NspClient:
             params = following
         raise NspError("Aggregation exceeded the page limit; narrow the scope")
 
+    async def apply_top(self, path: str, expression: str, *, group_fields: list[str],
+                        order_by: str, limit: int,
+                        retry_limit: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+        """Return a server-ranked aggregation window without scanning every group."""
+        if not 1 <= limit <= 500:
+            raise ValueError("Aggregation top limit must be between 1 and 500")
+        data = await self.request(
+            "GET", path,
+            params={"$apply": expression, "$orderby": order_by, "$top": limit},
+            retry_limit=retry_limit,
+        )
+        if (not isinstance(data, dict) or not isinstance(data.get("value"), list)
+                or not all(isinstance(row, dict) for row in data["value"])):
+            raise NspError("Aggregation response contained no value collection")
+        rows = data["value"]
+        if len(rows) > limit:
+            raise NspError("Aggregation ignored the requested top limit")
+        for row in rows:
+            if any(field not in row for field in group_fields):
+                raise NspError("Aggregation response omitted a grouping field")
+            if type(row.get("n")) is not int or row["n"] < 0:
+                raise NspError("Aggregation response contained an invalid group count")
+        next_link = data.get("@odata.nextLink")
+        if next_link is not None and not isinstance(next_link, str):
+            raise NspError("Aggregation returned an invalid paging continuation")
+        return ([{k: v for k, v in row.items() if not k.startswith("@odata")} for row in rows],
+                bool(next_link))
+
     async def scan(self, path: str, *, base_filter: str, select: str, max_items: int,
                    key: str = "Id") -> ScanResult:
         """Keyset pagination (key desc). Avoids slow deep $skip offsets on large tables."""
@@ -666,6 +706,12 @@ def tool_error(exc: Exception) -> dict[str, Any]:
         if message.startswith("Aggregation paging ") or message.startswith("Aggregation exceeded"):
             hint = ("Narrow the time range or grouping and retry. Offset pages and the independent "
                     "count are not a database snapshot; changing data may make them inconsistent.")
+        elif message.startswith("Top aggregation groups exceed"):
+            hint = ("The grouped result and independent count disagree, possibly because tracking data "
+                    "changed between requests. Narrow the period and retry.")
+        elif message.startswith("Aggregation ignored the requested top limit"):
+            hint = ("The portal did not honor the requested ranked result limit. Narrow the period or "
+                    "group by fewer, lower-cardinality fields; no partial top list was returned.")
         if isinstance(exc.__cause__, httpx.ReadTimeout):
             hint = ("The API read timed out. Narrow the time range and filters; for Urls/UniqueUrls "
                     "query URL instances, messages and UrlVisits separately instead of broad $expand. "
@@ -868,6 +914,39 @@ async def grouped(path: str, fields: list[str], filter_expression: str | None = 
             if index > start:
                 AGGREGATE_VARIANT_CACHE[key] = (time.time() + FORBIDDEN_TTL_SECONDS, index)
             return rows
+    if last is not None:
+        raise last
+    raise ValueError("No aggregation variant available")
+
+
+async def grouped_top(path: str, fields: list[str], filter_expression: str | None,
+                      aggregates: list[str], top: int) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch only the highest-count groups, with one lookahead row for truncation."""
+    key = (path, tuple(fields), tuple(aggregates))
+    cached = AGGREGATE_VARIANT_CACHE.get(key)
+    start = cached[1] if cached and cached[0] > time.time() else 0
+    order_by = ",".join(["n desc", *fields])
+    limit = min(top + 1, 500)
+    last: NspError | None = None
+    for index in range(start, len(aggregates)):
+        diagnostic("aggregation_attempt", resource=diagnostic_resource(path),
+                   variant=index + 1, variant_count=len(aggregates), cached_preference=start > 0)
+        try:
+            rows, has_more = await CLIENT.apply_top(
+                path, groupby_expression(fields, filter_expression, aggregates[index]),
+                group_fields=fields, order_by=order_by, limit=limit,
+                retry_limit=0 if index + 1 < len(aggregates) else None)
+        except NspError as exc:
+            last = exc
+            transport_failure = isinstance(exc.__cause__, httpx.TransportError)
+            if exc.status_code not in (400, 500, 501) and not transport_failure:
+                raise
+            if index + 1 < len(aggregates):
+                diagnostic("fallback", strategy="aggregate_variant", reason=diagnostic_error_code(exc))
+        else:
+            if index > start:
+                AGGREGATE_VARIANT_CACHE[key] = (time.time() + FORBIDDEN_TTL_SECONDS, index)
+            return rows, has_more
     if last is not None:
         raise last
     raise ValueError("No aggregation variant available")
@@ -2012,8 +2091,9 @@ async def query_message_tracking(
     visits for a shared hash are not evidence of clicks on every message.
     UrlVisits.IsMalicious is a classification, not a blocked-visit result;
     zero lifetime unprotected visits does not prove no direct access.
-    UrlVisits $apply timeouts are not retried automatically by default; narrow
-    the request or set retry_url_visits_timeout=true to use configured retries.
+    UrlVisits $apply timeouts are not retried automatically by default. Setting
+    retry_url_visits_timeout=true can repeat each configured timeout (30
+    seconds by default) up to the retry limit; avoid it for broad aggregations.
     A timeout is not a zero result. For visits use VisitedOn as the visit time.
     Filter message Sent for the requested period; LastSeenOn and visit times
     are not message dates. Current IsMalicious is not historical classification.
@@ -3097,8 +3177,8 @@ async def get_message_statistics(
     direction: MessageDirection | None = None,
     end_utc: str | None = None,
 ) -> dict[str, Any]:
-    """Exact message counts and total size grouped by one or more fields, computed
-    server-side with ordered paging when needed.
+    """Message counts and total size grouped by one or more fields, ranked by
+    count server-side so high-cardinality groups do not require a full scan.
 
     Examples: group_by=["Status"]; ["RuleName","Status"]; ["Sender"] with
     status="PermanentlyBlocked" for the top blocked senders; ["TlsProtocol"]
@@ -3108,9 +3188,10 @@ async def get_message_statistics(
     end_utc fixes the exclusive period end for adjacent comparison periods.
     TlsProtocol describes the SMTP connection receiving the message, not
     the outbound SMTP hop to the external recipient.
-    Paged results are checked against an independent count; they are not a
-    database snapshot. Duplicates, mismatches and more than 10000 groups
-    produce an error rather than partial totals. Narrow the period if needed.
+    top is the maximum number of groups returned. When more groups exist,
+    total_messages comes from an independent count; group_count is null and
+    group_count_lower_bound reports the known minimum. Separate requests are
+    not a database snapshot, so concurrent changes can affect totals.
     """
     hours_back = check_range("hours_back", hours_back, 1, 24 * 365)
     top = check_range("top", top, 1, 500)
@@ -3126,11 +3207,21 @@ async def get_message_statistics(
         filters.append(f"RuleName eq {odata_string(rule_name)}")
     if direction is not None:
         filters.append(direction_filter(direction))
-    rows = await grouped(SUMMARIES, fields, " and ".join(filters),
-                         ["$count as n,Size with sum as total_size_bytes", "$count as n"],
-                         ordered_paging=True)
-    rows.sort(key=lambda r: -int(r.get("n") or 0))
-    total = sum(int(r.get("n") or 0) for r in rows)
+    filter_expression = " and ".join(filters)
+    rows, has_more = await grouped_top(
+        SUMMARIES, fields, filter_expression,
+        ["$count as n,Size with sum as total_size_bytes", "$count as n"], top)
+    truncated = (has_more or len(rows) > top
+                 or (top == 500 and len(rows) == 500))
+    if truncated:
+        total = await CLIENT.count(SUMMARIES, filter_expression, retry_http_500=False,
+                                   allow_client_fallback=False)
+        if sum(int(r["n"]) for r in rows[:top]) > total:
+            raise NspError("Top aggregation groups exceed the independent message count")
+    else:
+        total = sum(int(r.get("n") or 0) for r in rows)
+    group_count = None if truncated else len(rows)
+    group_count_lower_bound = len(rows) + int(has_more) if truncated else None
     return {
         "period_start_utc": since_value,
         "period_end_utc": end_value,
@@ -3138,12 +3229,13 @@ async def get_message_statistics(
                     **({"direction": direction} if direction is not None else {})},
         "group_by": fields,
         "total_messages": total,
-        "group_count": len(rows),
+        "group_count": group_count,
+        **({"group_count_lower_bound": group_count_lower_bound} if truncated else {}),
         "groups": [{**{f: r.get(f) for f in fields}, "count": r.get("n"),
                     "percentage": round(int(r.get("n") or 0) / total * 100, 2) if total else 0.0,
                     **({"total_size_bytes": r["total_size_bytes"]} if "total_size_bytes" in r else {})}
                    for r in rows[:top]],
-        "truncated": len(rows) > top,
+        "truncated": truncated,
         **({"interpretation_hints": (
             (["TlsProtocol describes the connection receiving the message, not the outgoing delivery hop."]
              if "TlsProtocol" in fields else []) +

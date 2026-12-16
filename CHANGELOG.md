@@ -5,6 +5,35 @@ Einträge dokumentieren frühere Builds und Vorgänge aus dem bisherigen
 Repository; dort erwähnte Releases und Rückfallversionen sind hier nicht
 automatisch vorhanden.
 
+## v0.1.13 – 2026-12-16 09:53 UTC
+
+- `get_message_statistics` sortiert Gruppen serverseitig nach Anzahl
+  (`n desc`) und lädt höchstens `top + 1` Gruppen statt alle Gruppen
+  seitenweise abzurufen. Dadurch wird der im Diagnose-Log sichtbare
+  10.000-Gruppen-Abbruch bei hochkardinalen Statistiken vermieden.
+- Bei abgeschnittenen Ergebnissen wird `total_messages` separat gezählt,
+  damit Gruppen-Prozente weiterhin den gesamten gefilterten Datenbestand
+  als Nenner verwenden. `group_count` ist dann `null`; das neue Feld
+  `group_count_lower_bound` gibt die bekannte Mindestzahl an Gruppen an.
+  `top=500` bleibt konservativ als abgeschnitten markiert, wenn genau 500
+  Gruppen zurückkommen, da die API-Höchstgrenze keine Lookahead-Gruppe zulässt.
+- Diagnoselogs unterscheiden mehrere interne Aggregationsfehler nun mit
+  spezifischen Codes. Die Beschreibung für optionale UrlVisits-Retries warnt
+  deutlicher vor mehrfachen langen Timeouts; das Standardverhalten bleibt
+  unverändert (keine Wiederholung von Lesetimeouts).
+- Kompatibilität: 31 Tools, `.env` und Abhängigkeiten unverändert.
+  Bei abgeschnittenen `get_message_statistics`-Ergebnissen ändert sich
+  `group_count` von einer exakten Zahl zu `null`; Verbraucher können
+  `group_count_lower_bound` verwenden. Server neu starten und
+  OpenWebUI-Toolliste sowie Wissensbasis aktualisieren.
+- Validierung: gezielte Mocktests für serverseitige Sortierung, Lookahead,
+  unabhängige Gesamtzählung, abgeschnittene Ergebnisse, Fehler der Count-
+  Abfrage und bisherige Fallbacks; vollständige Testsuite mit 117 Tests.
+  Kein Live-Portal-Test dieser Änderung: Die `$orderby`-Sortierung eines
+  Aggregat-Alias wurde gegen den NoSpamProxy-Endpunkt nicht live verifiziert.
+  Die HTTP-400-Fehler bei `Recalls` konnten ohne konkrete Filter und
+  API-Fehlermeldungen nicht weiter eingegrenzt werden.
+
 ## v0.1.12 – 2026-12-15 12:58 UTC
 
 - `get_message_statistics` verarbeitet servergesteuerte Aggregationsseiten
